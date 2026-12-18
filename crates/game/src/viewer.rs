@@ -1,13 +1,13 @@
 //! The place viewer: `--place hall` or `--place deep` opens a place with a free camera (WASD to move, Q and E down and
-//! up, Shift faster, right or middle mouse drag to look), a stand-in figure 1.8 m tall on the terrace for scale, and
-//! the hall's lighting. `--shots <dir>` renders fixed cameras, saves a PNG of each, writes the frame times, then exits.
+//! up, Shift faster, right or middle mouse drag to look), the real fighter (dressed voxels) on the terrace for scale,
+//! and the hall's lighting. `--shots <dir>` renders fixed cameras, saves a PNG of each, writes the frame times, then exits.
 
 use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
     camera::{Exposure, Hdr},
     core_pipeline::tonemapping::Tonemapping,
     input::mouse::AccumulatedMouseMotion,
-    light::{NotShadowCaster, VolumetricFog},
+    light::VolumetricFog,
     pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel, ScreenSpaceReflections},
     post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
     prelude::*,
@@ -16,7 +16,9 @@ use bevy::{
 use std::path::PathBuf;
 
 use crate::hall::{self, Place, env::EnvCube, haze::Haze, look};
+use crate::voxels::{Look, VoxelPart, VoxelsPlugin, bend_arm, shape};
 use sim::places::hall as hd;
+use sim::voxels::fighter_grids;
 
 /// What the command line asked for.
 #[derive(Resource, Clone, Debug)]
@@ -34,6 +36,9 @@ pub struct ViewerPlugin;
 
 impl Plugin for ViewerPlugin {
     fn build(&self, app: &mut App) {
+        if !app.is_plugin_added::<VoxelsPlugin>() {
+            app.add_plugins(VoxelsPlugin);
+        }
         app.add_systems(Startup, (spawn_camera, spawn_figure))
             .add_systems(Update, fly_camera.run_if(|a: Res<ViewerArgs>| a.shots.is_none()))
             .add_systems(Update, take_shots.run_if(|a: Res<ViewerArgs>| a.shots.is_some()))
@@ -57,7 +62,6 @@ fn figure_at(place: Place) -> Vec3 {
 }
 
 fn spawn_camera(mut commands: Commands, args: Res<ViewerArgs>, env: Res<EnvCube>) {
-    let low = hall::srgb(look::FOG_LOW);
     let high = hall::srgb(look::FOG_HIGH);
     let feet = figure_at(args.place);
     let (tf, fov) = eye_view(args.place, feet);
@@ -143,84 +147,105 @@ fn spawn_camera(mut commands: Commands, args: Res<ViewerArgs>, env: Res<EnvCube>
         });
     }
     if on("haze") {
-        e.insert(Haze {
-            world_from_clip: Mat4::IDENTITY,
-            cam: Vec4::new(0.0, 0.0, 0.0, look::DENSITY),
-            low: Vec4::new(low.red, low.green, low.blue, look::FOG_FROM),
-            high: Vec4::new(high.red, high.green, high.blue, look::FOG_TO),
-            gain: Vec4::new(hall::look::LIFT, hall::look::LIFT, 1.0, 0.0),
-        });
+        e.insert(Haze::hall());
     }
 }
 
-/// A stand-in figure 1.8 m tall, in cubes like the robots, standing where a fighter starts.
-fn spawn_figure(
-    mut commands: Commands,
-    args: Res<ViewerArgs>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
-) {
+/// Two-bone reach (src/math.js knee): the middle joint and the reachable end.
+fn knee(a: Vec3, b: Vec3, l1: f32, l2: f32, pole: Vec3) -> (Vec3, Vec3) {
+    let mut d = b - a;
+    let mut l = d.length();
+    d /= l;
+    let end = if l > (l1 + l2) * 0.999 {
+        a + d * (l1 + l2) * 0.999
+    } else {
+        b
+    };
+    l = l.clamp((l1 - l2).abs() + 0.01, (l1 + l2) * 0.999);
+    let c = (l1 * l1 + l * l - l2 * l2) / (2.0 * l);
+    let h = (l1 * l1 - c * c).max(0.0).sqrt();
+    let mut n = pole - d * pole.dot(d);
+    if n.length_squared() < 1e-6 {
+        n = Vec3::Z;
+    }
+    (a + d * c + n.normalize() * h, end)
+}
+
+/// A rotation whose +y is `y` and whose +z leans to `z` (src/math.js frame).
+fn frame(y: Vec3, z: Vec3) -> Quat {
+    let y = y.normalize();
+    let x = y.cross(z).normalize();
+    Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y)))
+}
+
+/// The fighter's parts standing at ease, as poseFighter places them (facing +z, +x its left), feet on y = 0 (as the
+/// models example poses it).
+fn pose_fighter() -> std::collections::HashMap<String, Transform> {
+    let hip = Vec3::new(0.0, 1.15, 0.0);
+    let waist = hip + Vec3::Y * 0.16;
+    let neck = waist + Vec3::Y * 0.71;
+    let mut out = std::collections::HashMap::new();
+    out.insert("pelvis".to_string(), Transform::from_translation(hip));
+    out.insert("torso".to_string(), Transform::from_translation(waist));
+    out.insert("head".to_string(), Transform::from_translation(neck));
+    for s in [1.0f32, -1.0] {
+        let n = if s > 0.0 { "L" } else { "R" };
+        let sh = waist + Vec3::new(s * 0.47, 0.56, 0.0);
+        let hand = sh + Vec3::new(s * 0.14, -0.96, 0.26);
+        let (mid, end) = knee(sh, hand, 0.47, 0.6, Vec3::new(s * 0.9, -0.7, -0.5));
+        out.insert(
+            format!("uarm{n}"),
+            Transform::from_translation(sh).with_rotation(frame(sh - mid, Vec3::Z)),
+        );
+        out.insert(
+            format!("farm{n}"),
+            Transform::from_translation(mid).with_rotation(frame(mid - end, Vec3::Z)),
+        );
+        let hj = hip + Vec3::new(s * 0.15, -0.06, 0.0);
+        let ank = Vec3::new(s * 0.19, 0.135, 0.06);
+        let (km, ke) = knee(hj, ank, 0.47, 0.5, Vec3::Z);
+        out.insert(
+            format!("thigh{n}"),
+            Transform::from_translation(hj).with_rotation(frame(hj - km, Vec3::Z)),
+        );
+        out.insert(
+            format!("shin{n}"),
+            Transform::from_translation(km).with_rotation(frame(km - ke, Vec3::Z)),
+        );
+        out.insert(format!("foot{n}"), Transform::from_translation(ke));
+    }
+    out
+}
+
+/// The real fighter, dressed in the mature look (the voxels module's cubes and drawing), standing where a fighter
+/// starts and facing the middle of the place, so the room is judged against the robot it is built for.
+fn spawn_figure(mut commands: Commands, args: Res<ViewerArgs>) {
     let feet = figure_at(args.place);
-    let bone = mats.add(StandardMaterial {
-        base_color: Color::srgb_u8(0xd8, 0xd2, 0xc4),
-        perceptual_roughness: 0.55,
-        metallic: 0.1,
-        ..default()
-    });
-    let dark = mats.add(StandardMaterial {
-        base_color: Color::srgb_u8(0x2a, 0x2a, 0x30),
-        perceptual_roughness: 0.4,
-        metallic: 0.6,
-        ..default()
-    });
-    let eye = mats.add(StandardMaterial {
-        base_color: Color::BLACK,
-        emissive: LinearRgba::rgb(2.0, 0.5, 0.3) * 4.0,
-        ..default()
-    });
-    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    // centre and size of each block, in metres, the figure facing -x (towards the tower when on the terrace)
-    let blocks: [(Vec3, Vec3, u8); 12] = [
-        (Vec3::new(0.0, 0.42, -0.11), Vec3::new(0.16, 0.84, 0.15), 0),
-        (Vec3::new(0.0, 0.42, 0.11), Vec3::new(0.16, 0.84, 0.15), 0),
-        (Vec3::new(0.0, 0.03, -0.11), Vec3::new(0.26, 0.06, 0.16), 1),
-        (Vec3::new(0.0, 0.03, 0.11), Vec3::new(0.26, 0.06, 0.16), 1),
-        (Vec3::new(0.0, 0.92, 0.0), Vec3::new(0.2, 0.18, 0.36), 1),
-        (Vec3::new(0.0, 1.22, 0.0), Vec3::new(0.26, 0.46, 0.44), 0),
-        (Vec3::new(0.0, 1.47, 0.0), Vec3::new(0.2, 0.06, 0.5), 1),
-        (Vec3::new(0.0, 1.17, -0.3), Vec3::new(0.13, 0.58, 0.12), 0),
-        (Vec3::new(0.0, 1.17, 0.3), Vec3::new(0.13, 0.58, 0.12), 0),
-        (Vec3::new(0.0, 1.54, 0.0), Vec3::new(0.1, 0.08, 0.1), 1),
-        (Vec3::new(0.0, 1.68, 0.0), Vec3::new(0.22, 0.24, 0.2), 0),
-        (Vec3::new(-0.11, 1.69, 0.0), Vec3::new(0.02, 0.04, 0.14), 2),
-    ];
-    let face = Quat::from_rotation_y(facing_tower(feet));
+    let look = Look::Mature;
+    let grids = fighter_grids();
+    let mut tr = pose_fighter();
+    let t = tr["torso"];
+    for (side, n) in [(1.0, "L"), (-1.0, "R")] {
+        let (mut u, mut a) = (tr[&format!("uarm{n}")], tr[&format!("farm{n}")]);
+        bend_arm(&t, &mut u, &mut a, side);
+        tr.insert(format!("uarm{n}"), u);
+        tr.insert(format!("farm{n}"), a);
+    }
+    let to = -Vec2::new(feet.x, feet.z);
     let root = commands
         .spawn((
-            Transform::from_translation(feet).with_rotation(face),
+            Transform::from_translation(feet).with_rotation(Quat::from_rotation_y(to.x.atan2(to.y))),
             Visibility::default(),
-            Name::new("figure"),
+            Name::new("fighter"),
         ))
         .id();
-    for (c, s, m) in blocks {
-        let mat = [&bone, &dark, &eye][m as usize].clone();
-        let mut e = commands.spawn((
-            Mesh3d(cube.clone()),
-            MeshMaterial3d(mat),
-            Transform::from_translation(c).with_scale(s),
-            ChildOf(root),
-        ));
-        if m == 2 {
-            e.insert(NotShadowCaster);
-        }
+    for (role, grid) in grids.parts() {
+        let g = shape(look, grid, "F", role, grid.count).into_owned();
+        let e = commands
+            .spawn((VoxelPart::new(g), tr[role], Visibility::default()))
+            .id();
+        commands.entity(root).add_child(e);
     }
-}
-
-/// The turn about y that points the figure's -x at the middle of the hall.
-fn facing_tower(feet: Vec3) -> f32 {
-    let to = -Vec2::new(feet.x, feet.z);
-    // local -x turned by yaw is (-cos yaw, sin yaw) in (x, z)
-    (to.y).atan2(-to.x)
 }
 
 /// The view from low behind the figure, looking down the bridge at the tower (src/view.js, the hall's V camera).

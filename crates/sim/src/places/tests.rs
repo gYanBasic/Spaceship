@@ -1,5 +1,7 @@
-//! The places against the JS. Bundle and dump the JS (see `matches_js`), then run
-//! `PLACES_JSON=<file> cargo test -p sim places -- --ignored`.
+//! The places: the walkable solids against the JS (bundle and dump the JS, see `matches_js`, then run
+//! `PLACES_JSON=<file> cargo test -p sim places -- --ignored`), and the hall's scenery against itself. The scenery
+//! was compared with the JS dump until the look work changed it on purpose; since then the Rust is the reference, and
+//! `scene_fingerprint` pins it (and its determinism) instead.
 
 use super::{Solid, deep, hall};
 use serde_json::Value;
@@ -44,14 +46,102 @@ fn rng_is_mulberry32() {
 fn scene_is_deterministic() {
     let a = hall::scene(49);
     let b = hall::scene(49);
-    assert_eq!(a.boxes.len(), b.boxes.len());
-    assert_eq!(format!("{:?}", a.boxes.last()), format!("{:?}", b.boxes.last()));
+    assert_eq!(format!("{a:?}"), format!("{b:?}"));
+}
+
+/// FNV-1a over every name and number of the scene, in order.
+fn fingerprint(sc: &hall::HallScene) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut eat = |bytes: &[u8]| {
+        for b in bytes {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    let num = |eat: &mut dyn FnMut(&[u8]), xs: &[f64]| {
+        for x in xs {
+            assert!(x.is_finite(), "a number of the scene is not finite");
+            // rounded to a micrometre, so the last bits of sin and cos on another machine do not change it
+            eat(&((x * 1e6).round() as i64).to_le_bytes());
+        }
+    };
+    for b in &sc.boxes {
+        eat(b.kind.name().as_bytes());
+        eat(b.shape.name().as_bytes());
+        num(&mut eat, &b.c);
+        num(&mut eat, &b.h);
+        num(&mut eat, &b.q);
+        num(&mut eat, &[b.tone]);
+    }
+    for l in &sc.lathes {
+        eat(l.kind.name().as_bytes());
+        for p in &l.pts {
+            num(&mut eat, p);
+        }
+        num(&mut eat, &l.c);
+        num(&mut eat, &l.q);
+        num(&mut eat, &l.s);
+        num(&mut eat, &l.arc.unwrap_or([-1.0, -1.0]));
+        num(&mut eat, &[l.tone]);
+    }
+    for s in &sc.shafts {
+        num(&mut eat, &s.c);
+        num(&mut eat, &s.h);
+        num(&mut eat, &s.q);
+        num(&mut eat, &[s.alpha]);
+    }
+    for d in &sc.drones {
+        num(&mut eat, &[d.rad, d.y, d.a, d.speed, d.bob, d.size]);
+    }
+    num(&mut eat, &sc.eye);
+    h
+}
+
+/// The hall's scenery as the look work last left it. When the scene changes on purpose, set this to the value the
+/// failure prints.
+const FINGERPRINT: u64 = 0xc93404f815ebb465;
+
+#[test]
+fn scene_fingerprint() {
+    let a = fingerprint(&hall::scene(49));
+    assert_eq!(a, fingerprint(&hall::scene(49)), "the scene is not deterministic");
+    assert_eq!(
+        a, FINGERPRINT,
+        "the hall's scene changed: if on purpose, set FINGERPRINT to {a:#018x}"
+    );
+}
+
+/// The floor plates the fighter walks on are flush with the walkways' tops: never above them.
+#[test]
+fn plates_are_flush() {
+    let sc = hall::scene(49);
+    let tops: Vec<(f64, f64, f64)> = hall::solids()
+        .iter()
+        .filter(|s| ["terrace", "pier", "bridge", "balcony", "walk"].contains(&s.kind))
+        .map(|s| (s.c[0], s.c[2], s.c[1] + s.h[1]))
+        .collect();
+    let mut n = 0;
+    for b in sc
+        .boxes
+        .iter()
+        .filter(|b| b.kind == hall::Kind::Deck && b.shape == hall::Shape::Tile)
+    {
+        let top = b.c[1] + b.h[1];
+        if top > -0.5 {
+            n += 1;
+            assert!(top <= 1e-9, "a floor plate stands {top} above the walkway");
+            assert!(top > -0.01, "a floor plate sinks to {top}");
+        }
+    }
+    assert!(n > 500, "only {n} floor plates");
+    assert!(!tops.is_empty());
 }
 
 /// Make the JSON from the main checkout (which has node_modules):
 ///   npx esbuild src/hall.js --bundle --format=esm --platform=node --outfile=<dir>/hall.mjs (and src/deep.js)
 ///   node <dir>/dump.mjs <dir>/places.json
-/// dump.mjs writes { deep: { solids, start }, hall: { solids, start, scene: hallScene(49) }, turn: [...] }.
+/// dump.mjs writes { deep: { solids, start }, hall: { solids, start, scene: hallScene(49) }, turn: [...] }. Only the
+/// solids, starts and turns are compared now: the scene has moved on from the JS on purpose (see `scene_fingerprint`).
 #[test]
 #[ignore]
 fn matches_js() {
@@ -83,64 +173,4 @@ fn matches_js() {
             js["hall"]["start"]["yaw"].clone(),
         ]),
     );
-
-    let sc = hall::scene(49);
-    let j = &js["hall"]["scene"];
-    let jb = j["boxes"].as_array().unwrap();
-    assert_eq!(sc.boxes.len(), jb.len(), "boxes: count");
-    for (i, (b, x)) in sc.boxes.iter().zip(jb).enumerate() {
-        assert_eq!(b.kind.name(), x["kind"].as_str().unwrap(), "box {i} kind");
-        assert_eq!(b.shape.name(), x["shape"].as_str().unwrap(), "box {i} shape");
-        same(&format!("box {i} c"), &b.c, &x["c"]);
-        same(&format!("box {i} h"), &b.h, &x["h"]);
-        same(&format!("box {i} q"), &b.q, &x["q"]);
-        same(
-            &format!("box {i} tone"),
-            &[b.tone],
-            &Value::from(vec![x["tone"].clone()]),
-        );
-    }
-    let jl = j["lathes"].as_array().unwrap();
-    assert_eq!(sc.lathes.len(), jl.len(), "lathes: count");
-    for (i, (l, x)) in sc.lathes.iter().zip(jl).enumerate() {
-        assert_eq!(l.kind.name(), x["kind"].as_str().unwrap(), "lathe {i} kind");
-        let pts: Vec<f64> = l.pts.iter().flat_map(|p| *p).collect();
-        let jp: Vec<Value> = x["pts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|p| p.as_array().unwrap().clone())
-            .collect();
-        same(&format!("lathe {i} pts"), &pts, &Value::from(jp));
-        same(&format!("lathe {i} c"), &l.c, &x["c"]);
-        same(&format!("lathe {i} q"), &l.q, &x["q"]);
-        same(&format!("lathe {i} s"), &l.s, &x["s"]);
-        match l.arc {
-            Some(a) => same(&format!("lathe {i} arc"), &a, &x["arc"]),
-            None => assert!(x["arc"].is_null(), "lathe {i} arc"),
-        }
-    }
-    let js_sh = j["shafts"].as_array().unwrap();
-    assert_eq!(sc.shafts.len(), js_sh.len());
-    for (i, (s, x)) in sc.shafts.iter().zip(js_sh).enumerate() {
-        same(&format!("shaft {i} c"), &s.c, &x["c"]);
-        same(&format!("shaft {i} h"), &s.h, &x["h"]);
-        same(&format!("shaft {i} q"), &s.q, &x["q"]);
-        same(
-            &format!("shaft {i} alpha"),
-            &[s.alpha],
-            &Value::from(vec![x["alpha"].clone()]),
-        );
-    }
-    let jd = j["drones"].as_array().unwrap();
-    assert_eq!(sc.drones.len(), jd.len());
-    for (i, (d, x)) in sc.drones.iter().zip(jd).enumerate() {
-        let ours = [d.rad, d.y, d.a, d.speed, d.bob, d.size];
-        let theirs: Vec<Value> = ["rad", "y", "a", "speed", "bob", "size"]
-            .iter()
-            .map(|k| x[*k].clone())
-            .collect();
-        same(&format!("drone {i}"), &ours, &Value::from(theirs));
-    }
-    same("eye", &sc.eye, &j["eye"]);
 }
