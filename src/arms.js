@@ -109,7 +109,7 @@ export const ArmsMixin = {
     m.hp -= amount * k;
     this.log.harm = (this.log.harm || 0) + amount * k;
     this.emit('hurt', { p: how.at.clone(), amount: amount * k });
-    if (m.hp <= 0) this.finish = { ...how, at: how.at.clone(), dir: how.dir.clone().normalize() };
+    if (m.hp <= 0) this.finish = { ...how, by: this.who, at: how.at.clone(), dir: how.dir.clone().normalize() };
   },
   finishNow() {
     const f = this.finish,
@@ -479,7 +479,7 @@ export const ArmsMixin = {
       { p, d } = this.muzzle(),
       to = this.gunAim().sub(p).normalize();
     if (to.dot(d) > 0.9) d.copy(to);
-    this.bolts.push({ p, v: d.clone().multiplyScalar(BOLT), t: 0 });
+    this.bolts.push({ p, v: d.clone().multiplyScalar(BOLT), t: 0, by: this.who });
     this.emit('shot', { p, d });
     this.S.rb.applyImpulse(d.clone().multiplyScalar(-26), true);
     if (F.air < 0.06) F.root.applyImpulse(d.setY(0).multiplyScalar(-55), true);
@@ -505,6 +505,7 @@ export const ArmsMixin = {
         continue;
       }
       b.dead = true;
+      if (this.crew[b.by]) this.bind(this.crew[b.by]); // what the bolt does, its shooter did
       const p = h.part;
       if (p.z && p.z.alive && !p.gone) {
         this.emit('scorch', { p: h.p, n: dir.clone().negate() });

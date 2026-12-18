@@ -66,9 +66,11 @@ export const MonsterMixin = {
         this.parts.delete(p);
       }
     w.removeRigidBody(this.M.root);
-    F.mark = F.coming = F.threat = F.plan = F.clash = null;
-    F.seen = 0;
-    F.contact = 0;
+    for (const { F } of this.crew) {
+      F.mark = F.coming = F.threat = F.plan = F.clash = null;
+      F.seen = 0;
+      F.contact = 0;
+    }
     const at = new V3(),
       d = F.pos.clone().setY(0);
     if (d.length() < 7) at.copy(F.pos).setY(0).addScaledVector(yawDir(F.facing), 8);

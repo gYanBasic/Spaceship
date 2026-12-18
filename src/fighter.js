@@ -61,12 +61,14 @@ const DRAW = 0.16,
 const ROOM = 1.35; // how much space a sword needs in front of the fighter to swing properly
 
 export const FighterMixin = {
-  makeFighter() {
+  makeFighter(i = 0, n = 1) {
     const w = this.world,
       g = fighterGrids(),
-      z0 = 8;
+      z0 = 8,
+      x0 = (i - (n - 1) / 2) * 2.4; // side by side, facing the giant
     const F = (this.F = {
-      pos: new V3(0, 0, z0),
+      i,
+      pos: new V3(x0, 0, z0),
       air: 0,
       facing: Math.PI,
       faceV: 0,
@@ -123,7 +125,7 @@ export const FighterMixin = {
       look: new V3(0, 1, 0),
       grip: 1,
       rise: 1,
-      gait: new Gait(LEGS, new V3(0, 0, z0), Math.PI),
+      gait: new Gait(LEGS, new V3(x0, 0, z0), Math.PI),
       limbs: {},
       parts: {},
       joints: [],
@@ -148,7 +150,7 @@ export const FighterMixin = {
     });
     F.root = w.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
-        .setTranslation(0, STAND, z0)
+        .setTranslation(x0, STAND, z0)
         .setCanSleep(false)
         .setGravityScale(G / 9.81)
         .lockRotations(),
@@ -174,6 +176,7 @@ export const FighterMixin = {
     );
     for (const k in g) {
       const p = new Part(g[k], 'F', k);
+      p.fi = i;
       F.parts[k] = p;
       this.parts.add(p);
     }

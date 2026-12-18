@@ -81,7 +81,7 @@ export const MobsMixin = {
         r = asleep ? 6 + Math.random() * 9 : 15 + Math.random() * 3,
         p = new V3(Math.sin(a) * r, 0, Math.cos(a) * r);
       if (
-        p.distanceTo(F.pos) < (asleep ? 6 : 9) ||
+        this.crew.some(c => p.distanceTo(c.F.pos) < (asleep ? 6 : 9)) ||
         (m.alive && p.distanceTo(m.pos.clone().setY(0)) < 4.5) ||
         this.mobs.some(z => z.alive && z.pos.distanceTo(p) < 1.5)
       )
@@ -158,25 +158,29 @@ export const MobsMixin = {
 
   // ================================================================ each step, before the physics
   stepMobs() {
-    const F = this.F,
-      c = this.cfg;
+    const c = this.cfg;
     this.mobWait -= DT;
     let alive = 0;
-    F.held = 0;
+    for (const k of this.crew) k.F.held = 0;
     for (const z of this.mobs)
       if (z.alive) {
         alive++;
+        const foe = this.bind(this.foeOf(z)); // each robot goes for the nearest fighter
         this.thinkMob(z);
-        if (z.alive && z.grab > 0 && !z.rag) F.held++;
+        if (z.alive && z.grab > 0 && !z.rag) foe.F.held++;
       }
     if (alive < c.mobs && this.mobWait <= 0) {
       this.spawnMob(false);
       this.mobWait = 2.5 + Math.random() * 2.5;
     } // the fallen are replaced, one at a time
-    if (F.held >= 3 && F.up) {
-      this.log.dragged = (this.log.dragged || 0) + 1;
-      this.emit('dragged', { p: F.pos.clone() });
-      this.fall();
+    for (const k of this.crew) {
+      const F = k.F;
+      if (F.held >= 3 && F.up) {
+        this.bind(k);
+        this.log.dragged = (this.log.dragged || 0) + 1;
+        this.emit('dragged', { p: F.pos.clone() });
+        this.fall();
+      }
     } // a pack hanging on drags the fighter down
     this.mobs = this.mobs.filter(z => z.alive);
     for (const z of this.mobs)
@@ -389,9 +393,9 @@ export const MobsMixin = {
 
   // ================================================================ after the physics: what pushed it, then where its cubes go
   mobsAfter() {
-    const F = this.F;
     for (const z of this.mobs) {
       if (!z.alive) continue;
+      const F = this.bind(this.foeOf(z)).F;
       if (z.rag) {
         this.poseMob(z);
         continue;
@@ -401,10 +405,11 @@ export const MobsMixin = {
         hit = dv.length();
       if (hit > KNOCK) {
         // general: whatever moved it this hard, it goes over. The fighter's body only does harm in a move made to do harm.
-        let byF = false,
+        let byF = null,
           byM = false;
         this.world.contactPairsWith(z.col, o => {
-          if (o.handle === F.col.handle || o.handle === F.sh.col.handle) byF = true;
+          const c = this.crew.find(c => o.handle === c.F.col.handle || o.handle === c.F.sh.col.handle);
+          if (c) byF = c.F;
           else {
             const p = this.byCol.get(o.handle),
               rb = o.parent();
@@ -415,12 +420,14 @@ export const MobsMixin = {
           at = z.pos.clone().setY(1.1),
           dir = dv.clone().normalize();
         this.knockMob(z, v.clone().setY(Math.max(v.y, 1.2 + hit * 0.18)));
-        if ((byF && ['bash', 'thrust', 'leap'].includes(F.mode)) || byM) {
-          if (byF && F.mode === 'bash' && z.hitBy !== F.stamp) {
-            z.hitBy = F.stamp;
+        if ((byF && ['bash', 'thrust', 'leap'].includes(byF.mode)) || byM) {
+          if (byF) this.bind(this.crew[byF.i]);
+          if (byF && byF.mode === 'bash' && z.hitBy !== byF.stamp) {
+            z.hitBy = byF.stamp;
             this.log.met.push('bash robot');
           }
           this.hurtMob(z, harm, { kind: 'blunt', at, dir, size: 0.6 });
+          this.bind(this.crew[F.i]);
         }
       }
       this.poseMob(z);

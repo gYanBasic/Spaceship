@@ -25,6 +25,7 @@ export const DEFAULTS = {
   stroke: 'auto', // auto | across | down: which way the sword swings
   mobs: 0, // how many small robots to keep in the arena (the page starts with 6)
   foe: 'any', // any | tail | claw | wing | leg | swat | none
+  players: 1, // fighters in the arena; each is driven by its own player
 };
 export const ready = () => RAPIER.init();
 
@@ -79,14 +80,52 @@ export class Sim {
       w.createRigidBody(RAPIER.RigidBodyDesc.fixed()),
     );
     this.makeMonster();
-    this.makeFighter();
-    this.F.aim.set(0, 0, 0);
+    this.crew = [];
+    const n = Math.max(1, this.cfg.players | 0);
+    for (let i = 0; i < n; i++) {
+      this.makeFighter(i, n);
+      this.F.aim.set(0, 0, 0);
+      this.crew.push({ i, F: this.F, S: this.S });
+    }
+    this.me = Math.min(this.me || 0, n - 1);
+    this.bind(this.crew[0]);
     this.poseMonster();
     this.makeMobs();
     for (const p of this.parts) p.save();
+    this.bind(this.crew[this.me]);
   }
   emit(type, o) {
-    this.events.push({ type, ...o });
+    this.events.push({ type, who: this.who, ...o });
+  }
+
+  // ================================================================ more than one fighter
+  // Fighter code works on this.F and this.S. With several fighters, the one being handled is bound to those names first.
+  bind(c) {
+    this.F = c.F;
+    this.S = c.S;
+    this.arm = c.F.arm;
+    this.who = c.i;
+    return c;
+  }
+  // The standing fighter nearest to something that hunts (the giant, a robot). It keeps its quarry unless another is clearly nearer,
+  // and never lets go of one it is holding.
+  foeOf(o) {
+    const cs = this.crew;
+    if (cs.length === 1) return cs[0];
+    const cur = cs[o.foe] || null,
+      far = c => Math.hypot(c.F.pos.x - o.pos.x, c.F.pos.z - o.pos.z);
+    if (cur && o.grab > 0) return cur;
+    let best = null,
+      bd = 1e9;
+    for (const c of cs)
+      if (c.F.up && far(c) < bd) {
+        bd = far(c);
+        best = c;
+      }
+    if (!best) return cur || cs[0];
+    if (cur && cur !== best && cur.F.up && far(cur) < bd + 3) best = cur;
+    o.foe = best.i;
+    return best;
   }
 
   density(p) {
@@ -520,27 +559,34 @@ export class Sim {
 
   // ================================================================ one tick
   step() {
-    const F = this.F,
-      S = this.S,
-      sh = F.sh;
+    const crew = this.crew,
+      each = fn => {
+        for (const c of crew) {
+          this.bind(c);
+          fn(c.F, c.S, c.F.sh, c);
+        }
+      };
     this.time += DT;
-    F.jar *= 0.985;
+    for (const c of crew) c.F.jar *= 0.985;
     for (const L of this.M.limbs) L.jolt = (L.jolt || 0) * 0.93;
     for (const p of this.parts) p.save();
     if ((this.tick = (this.tick || 0) + 1) % 8 === 0) this.heal();
-    S.pp.copy(S.p);
-    S.pq.copy(S.q);
-    sh.pp.copy(sh.p);
-    sh.pq.copy(sh.q);
+    each((F, S, sh) => {
+      S.pp.copy(S.p);
+      S.pq.copy(S.q);
+      sh.pp.copy(sh.p);
+      sh.pq.copy(sh.q);
+    });
+    this.bind(this.foeOf(this.M));
     this.stepMonster();
-    this.stepFighter();
+    each(() => this.stepFighter());
     this.stepMobs();
     for (const p of this.parts)
       if (p.twitch > 0 && p.rb) {
         p.twitch -= DT;
         p.rb.applyTorqueImpulse({ x: 0, y: Math.sin(this.time * 31 + p.id) * p.inertia * p.twitch * 1.1, z: 0 }, true);
       } // cut wires keep firing for a moment
-    const before = toV(F.root.linvel());
+    for (const c of crew) c.before = toV(c.F.root.linvel());
     for (const p of this.parts)
       if (p.rb && p.attached) {
         const v = p.rb.linvel();
@@ -549,7 +595,9 @@ export class Sim {
     const mv = this.M.root.linvel();
     (this.M.was ||= new V3()).set(mv.x, mv.y, mv.z); // how fast everything was going before it touched
     this.world.step();
-    if (F.up) this.contacts(before);
+    each((F, S, sh, c) => {
+      if (F.up) this.contacts(c.before);
+    });
     for (const p of this.parts)
       if (p.rb) {
         const t = p.rb.translation(),
@@ -561,24 +609,31 @@ export class Sim {
           if (v.length() > 16) p.rb.setLinvel(v.setLength(16), true);
         }
       }
-    S.p.copy(S.rb.translation());
-    S.q.copy(S.rb.rotation());
-    if (F.up) {
-      const t = F.root.translation();
-      F.pos.set(t.x, 0, t.z);
-      F.air = Math.max(0, t.y - 1.05);
-      sh.p.copy(F.pos).addScaledVector(yawDir(sh.yaw), sh.dist);
-      sh.p.y = sh.h + F.air;
-    }
+    each((F, S, sh) => {
+      S.p.copy(S.rb.translation());
+      S.q.copy(S.rb.rotation());
+      if (F.up) {
+        const t = F.root.translation();
+        F.pos.set(t.x, 0, t.z);
+        F.air = Math.max(0, t.y - 1.05);
+        sh.p.copy(F.pos).addScaledVector(yawDir(sh.yaw), sh.dist);
+        sh.p.y = sh.h + F.air;
+      }
+    });
+    this.bind(this.foeOf(this.M));
     this.poseMonster();
-    this.poseFighter();
+    each(() => this.poseFighter());
     this.mobsAfter();
-    this.cutPass();
+    each(() => this.cutPass());
     this.stepBolts();
-    this.stepBeam();
+    each(() => this.stepBeam());
     this.stepMines();
-    if (this.finish) this.finishNow();
+    if (this.finish) {
+      this.bind(crew[this.finish.by] || crew[0]);
+      this.finishNow();
+    }
     this.settled();
+    this.bind(crew[this.me] || crew[0]);
   }
 }
 Object.assign(Sim.prototype, MonsterMixin, FighterMixin, ContactMixin, ArmsMixin, MobsMixin, MinesMixin);

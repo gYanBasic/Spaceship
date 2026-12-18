@@ -34,13 +34,14 @@ export const MinesMixin = {
       v = to.clone().sub(p).divideScalar(t);
     v.y += 0.5 * G * t;
     if (v.length() > 24) v.setLength(24);
-    const live = this.mines.filter(m => !m.gone);
+    const live = this.mines.filter(m => !m.gone && m.by === this.who);
     if (live.length >= MINE.most) {
       const old = live.find(m => m.part || m.ground) || live[0];
       old.fuse = Math.min(old.fuse, 0);
     }
     this.mines.push({
       id: (this.mineN = (this.mineN || 0) + 1),
+      by: this.who,
       p: p.clone(),
       pp: p.clone(),
       v,
@@ -58,8 +59,9 @@ export const MinesMixin = {
   },
   detonate() {
     let i = 0;
-    for (const m of this.mines) if (!m.gone) m.fuse = Math.min(m.fuse, 0.04 * i++);
-    for (const m of this.mines) m.armed = true;
+    const mine = this.mines.filter(m => m.by === this.who);
+    for (const m of mine) if (!m.gone) m.fuse = Math.min(m.fuse, 0.04 * i++);
+    for (const m of mine) m.armed = true;
     if (i) this.emit('trigger', { p: this.F.pos.clone().setY(1.2), n: i });
   }, // in the air too
 
@@ -120,7 +122,7 @@ export const MinesMixin = {
     m.gone = true;
     const at = m.p.clone();
     this.log.blasts = (this.log.blasts || 0) + 1;
-    this.waves.push({ at, t: 0, r: 0, done: new Set(), on: m.part, n: m.n ? m.n.clone() : UP.clone() });
+    this.waves.push({ at, by: m.by, t: 0, r: 0, done: new Set(), on: m.part, n: m.n ? m.n.clone() : UP.clone() });
     this.emit('blast', {
       p: at,
       n: m.n ? m.n.clone() : UP.clone(),
@@ -143,9 +145,10 @@ export const MinesMixin = {
   },
 
   stepWaves() {
-    const F = this.F,
-      M = this.M;
+    const M = this.M;
     for (const w of this.waves) {
+      if (this.crew[w.by]) this.bind(this.crew[w.by]); // what the blast does, whoever threw the mine did
+      const F = this.F;
       w.t += DT;
       const r0 = w.r;
       w.r = Math.min(MINE.R, w.t * MINE.wave);
@@ -237,8 +240,10 @@ export const MinesMixin = {
             }
           }
       }
-      // the fighter: a shove like any other, and too much takes their feet
-      if (F.up && !w.done.has(F)) {
+      // each fighter: a shove like any other, and too much takes their feet
+      for (const c of this.crew) {
+        const F = this.bind(c).F;
+        if (!F.up || w.done.has(F)) continue;
         const d = Math.max(
           0,
           F.pos
@@ -255,6 +260,7 @@ export const MinesMixin = {
           this.shocked(dir.multiplyScalar(dv));
         }
       }
+      if (this.crew[w.by]) this.bind(this.crew[w.by]);
       // everything loose: pieces, the dead, a fallen fighter
       for (const p of this.parts) {
         if (!p.rb || p.attached || w.done.has(p) || (p.z && p.z.alive)) continue;
