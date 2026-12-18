@@ -64,8 +64,10 @@ export const FighterMixin = {
   makeFighter(i = 0, n = 1) {
     const w = this.world,
       g = fighterGrids(),
-      z0 = 8,
-      x0 = (i - (n - 1) / 2) * 2.4; // side by side, facing the giant
+      starts = this.map ? this.map.rooms.flatMap(r => r.players) : [],
+      at = starts.length ? starts[i % starts.length] : null, // in the ship: the map's start spots (all face north for now)
+      z0 = at ? at.z : 8,
+      x0 = at ? at.x + Math.floor(i / starts.length) * 0.8 : (i - (n - 1) / 2) * 2.4; // side by side, facing the giant
     const F = (this.F = {
       i,
       pos: new V3(x0, 0, z0),
@@ -1401,6 +1403,7 @@ export const FighterMixin = {
     }
     const d = F.pos.clone().sub(this.M.pos).setY(0);
     if (this.M.alive && d.length() < 2.4) F.pos.addScaledVector(d.normalize(), 2.5 - d.length());
+    if (this.map) this.map.free(F.pos, 0.35); // never stand up inside a wall
     F.root.setEnabled(true);
     F.root.setTranslation({ x: F.pos.x, y: STAND, z: F.pos.z }, true);
     F.root.setLinvel({ x: 0, y: 0, z: 0 }, true);

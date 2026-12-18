@@ -2,3 +2,4 @@ node_modules/
 tools/out/
 backup/
 index.html
+.claude/

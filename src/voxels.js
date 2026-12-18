@@ -23,12 +23,24 @@ export const MAT = {
   RUST_D: 17,
   GRIME: 18,
   WIRE: 19,
+  // the ship's machines: muted hull tones, brass, a pale warm light, a dull caution yellow
+  STEEL: 20,
+  STEEL_D: 21,
+  PANEL: 22,
+  BRASS: 23,
+  LAMP: 24,
+  CAUTION: 25,
+  SCREEN: 26,
+  PIPE: 27,
 };
-export const TOUGH = [0, 1, 1, 1, 1, 2.5, 0.5, 0.65, 0.5, 0.65, 0.3, 1.6, 4, 3, 1, 1, 0.8, 0.8, 0.8, 0.5];
+export const TOUGH = [
+  0, 1, 1, 1, 1, 2.5, 0.5, 0.65, 0.5, 0.65, 0.3, 1.6, 4, 3, 1, 1, 0.8, 0.8, 0.8, 0.5, 4, 4, 4, 4, 2, 4, 2, 4,
+];
 export const COLOR = [
   // index = material
   0x000000, 0xf3e9d2, 0xcdbf9f, 0x20222e, 0x343848, 0x59606b, 0x0f1016, 0x8d94a0, 0xf3e9d2, 0xb9bec6, 0xa593dc,
-  0x463a78, 0x6f5fb0, 0xe2d6b8, 0x54478c, 0xc3b4ef, 0x8c4c35, 0x5e3328, 0x2b2422, 0xb9a27a,
+  0x463a78, 0x6f5fb0, 0xe2d6b8, 0x54478c, 0xc3b4ef, 0x8c4c35, 0x5e3328, 0x2b2422, 0xb9a27a, 0x8f9a96, 0x4b5553,
+  0x6b7773, 0xb49360, 0xf0e6c6, 0xbfa048, 0x2b3534, 0x667a6c,
 ];
 
 export class Grid {

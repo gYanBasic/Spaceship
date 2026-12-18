@@ -1,0 +1,254 @@
+{
+  "format": "voxelclash-rooms",
+  "version": 1,
+  "about": "Each room has a style: the look of its kind of area, kept in styles (floor colours and pattern, wall colours and fittings, trim for warnings and markings, wear from 0 clean to 1 filthy, light tint). Props are fixed unbreakable clutter such as crate stacks. Metres. x runs east, z runs south, y up. A rect is [x0, z0, x1, z1], the open floor inside the walls. facing is in degrees: 0 looks along +z (south), 90 along +x (east), 180 along -z (north), 270 along -x (west). Rooms do not overlap; the space between two rooms (at least 'wall' wide) becomes wall, and a door opens it. part_of: a sealed side room that belongs to a bigger one. glass: its walls are see-through (still solid). A door with a lock starts shut: card locks open for that card, power locks open when that node loses power. A machine's size is [width, height, depth]: width along its own x, depth along the way it faces; only facings of 0, 90, 180 and 270 are used. guards: robots posted at a spot in front of a protected machine's door.",
+  "styles": {
+    "engineering": {
+      "name": "Engineering: heavy and industrial",
+      "floor": ["#4a5250", "#434a48"],
+      "seam": "#353b3a",
+      "pattern": "plates",
+      "plate": 2,
+      "wall": ["#59615e", "#535b58"],
+      "low": "#3c4341",
+      "trim": "#b38d45",
+      "accent": "#6c786f",
+      "mark": "#b38d45",
+      "walls": "pipes",
+      "wear": 0.3,
+      "light": "#fff1dc"
+    },
+    "production": {
+      "name": "Production: clean, bright and orderly",
+      "floor": ["#7f8a87", "#798481"],
+      "seam": "#6b7572",
+      "pattern": "tiles",
+      "plate": 1,
+      "wall": ["#9ea7a2", "#98a19c"],
+      "low": "#7d8783",
+      "trim": "#bfa45a",
+      "accent": "#8b9590",
+      "mark": "#d9d2bd",
+      "walls": "panels",
+      "wear": 0.04,
+      "light": "#ffffff"
+    },
+    "maintenance": {
+      "name": "Maintenance: cramped, grated, exposed",
+      "floor": ["#4b5357", "#2c3235"],
+      "seam": "#25292b",
+      "pattern": "grates",
+      "plate": 2,
+      "wall": ["#555d61", "#4f575b"],
+      "low": "#393f42",
+      "trim": "#a48a4a",
+      "accent": "#5f696b",
+      "mark": "#a48a4a",
+      "walls": "trays",
+      "wear": 0.35,
+      "light": "#e8eef0"
+    },
+    "storage": {
+      "name": "Storage and dump: rough, worn and dirty",
+      "floor": ["#5b5d56", "#545650"],
+      "seam": "#43453f",
+      "pattern": "rough",
+      "plate": 2.5,
+      "wall": ["#6a665d", "#635f56"],
+      "low": "#48453e",
+      "trim": "#a8873e",
+      "accent": "#6b5a45",
+      "mark": "#8f7a4e",
+      "walls": "ribs",
+      "wear": 0.85,
+      "light": "#e9e4d6"
+    }
+  },
+  "grid": 0.5,
+  "wall": 1,
+  "rooms": [
+    {
+      "id": "reactor_room",
+      "style": "engineering",
+      "name": "Reactor room",
+      "rect": [-5, -24, 15, -9],
+      "floor": 0,
+      "height": 7,
+      "spawns": {
+        "players": [],
+        "robots": [],
+        "giant": [
+          [5, -13, 0],
+          [0, -12, 0],
+          [10, -12, 0]
+        ]
+      }
+    },
+    {
+      "id": "reactor_core",
+      "style": "engineering",
+      "name": "Reactor core",
+      "part_of": "reactor_room",
+      "glass": true,
+      "rect": [-1, -33, 9, -25],
+      "floor": 0,
+      "height": 7,
+      "spawns": { "players": [], "robots": [], "giant": [] }
+    },
+    {
+      "id": "reactor_chamber",
+      "style": "engineering",
+      "name": "Coolant and power chamber",
+      "part_of": "reactor_room",
+      "rect": [-12, -24, -6, -13],
+      "floor": 0,
+      "height": 7,
+      "spawns": { "players": [], "robots": [], "giant": [] }
+    },
+    {
+      "id": "fab_bay",
+      "style": "production",
+      "name": "Fabrication bay",
+      "rect": [-10, -8, 10, 8],
+      "floor": 0,
+      "height": 6,
+      "spawns": {
+        "players": [
+          [-1.5, 4, 180],
+          [1.5, 4, 180],
+          [-4, 6, 180],
+          [4, 6, 180]
+        ],
+        "robots": [],
+        "giant": [[0, -3, 180]]
+      }
+    },
+    {
+      "id": "shaft",
+      "style": "maintenance",
+      "name": "Shaft",
+      "rect": [11, -7, 17, 7],
+      "floor": 0,
+      "height": 24,
+      "spawns": { "players": [], "robots": [[14, 4, 0]], "giant": [] }
+    },
+    {
+      "id": "gravity_cage",
+      "style": "maintenance",
+      "name": "Gravity cage",
+      "part_of": "shaft",
+      "rect": [18, -5, 23, 1],
+      "floor": 0,
+      "height": 10,
+      "spawns": { "players": [], "robots": [], "giant": [] }
+    },
+    {
+      "id": "cargo_hold",
+      "style": "storage",
+      "name": "Cargo hold",
+      "rect": [2, 9, 30, 31],
+      "floor": 0,
+      "height": 8,
+      "spawns": {
+        "players": [],
+        "robots": [
+          [8, 14, 0],
+          [13, 20, 270],
+          [18, 25, 180],
+          [24, 16, 270],
+          [19, 13, 0],
+          [8, 26, 90],
+          [27, 21, 270],
+          [12, 28, 180],
+          [4.5, 19, 90]
+        ],
+        "giant": []
+      }
+    }
+  ],
+  "doors": [
+    { "id": "bay_reactor", "rooms": ["fab_bay", "reactor_room"], "at": [0, -8.5], "width": 7 },
+    { "id": "bay_shaft", "rooms": ["fab_bay", "shaft"], "at": [10.5, 0], "width": 3 },
+    { "id": "shaft_hold", "rooms": ["shaft", "cargo_hold"], "at": [14, 8], "width": 3 },
+    {
+      "id": "chamber_door",
+      "rooms": ["reactor_room", "reactor_chamber"],
+      "at": [-5.5, -18],
+      "width": 2,
+      "lock": { "kind": "card", "card": "reactor_access" }
+    },
+    {
+      "id": "cage_door",
+      "rooms": ["shaft", "gravity_cage"],
+      "at": [17.5, -2],
+      "width": 2,
+      "lock": { "kind": "power", "node": "breaker" }
+    }
+  ],
+  "machines": [
+    { "id": "reactor", "kind": "reactor", "room": "reactor_core", "at": [4, -29], "size": [5, 6, 5], "facing": 0 },
+    { "id": "pump", "kind": "pump", "room": "reactor_chamber", "at": [-9.5, -22], "size": [3, 1.8, 2], "facing": 0 },
+    {
+      "id": "breaker",
+      "kind": "breaker",
+      "room": "reactor_chamber",
+      "at": [-11.6, -16],
+      "size": [2.4, 2.6, 0.8],
+      "facing": 90
+    },
+    {
+      "id": "throttle",
+      "kind": "throttle",
+      "room": "reactor_room",
+      "at": [11, -23],
+      "size": [2.4, 1.4, 1.4],
+      "facing": 0
+    },
+    { "id": "fabricator", "kind": "fabricator", "room": "fab_bay", "at": [-6.5, -5.5], "size": [4, 3, 3], "facing": 0 },
+    {
+      "id": "charger_bay",
+      "kind": "charger",
+      "room": "fab_bay",
+      "at": [-9.3, 4],
+      "size": [1.4, 2.2, 1.4],
+      "facing": 90
+    },
+    { "id": "station", "kind": "station", "room": "fab_bay", "at": [6.5, -7.1], "size": [3, 1.2, 1.4], "facing": 0 },
+    {
+      "id": "gravity_device",
+      "kind": "gravity",
+      "room": "gravity_cage",
+      "at": [20.8, -2],
+      "size": [4, 4.5, 1.6],
+      "facing": 270
+    },
+    {
+      "id": "charger_hold",
+      "kind": "charger",
+      "room": "cargo_hold",
+      "at": [29.3, 13],
+      "size": [1.4, 2.2, 1.4],
+      "facing": 270
+    },
+    { "id": "scrap_hold", "kind": "scrap", "room": "cargo_hold", "at": [23, 26], "size": [5, 2, 4], "facing": 0 },
+    {
+      "id": "bypass_hold",
+      "kind": "valve",
+      "room": "cargo_hold",
+      "at": [5, 30.4],
+      "size": [2.4, 2, 1.2],
+      "facing": 180
+    }
+  ],
+  "guards": [
+    { "machine": "pump", "room": "reactor_room", "at": [-2.5, -18], "count": 4 },
+    { "machine": "gravity_device", "room": "shaft", "at": [15, -2.5], "count": 2 }
+  ],
+  "props": [
+    { "kind": "crates", "room": "cargo_hold", "at": [27.5, 28.8], "size": [3, 2.4, 2.4], "facing": 0 },
+    { "kind": "crates", "room": "cargo_hold", "at": [3.6, 11], "size": [3, 1.8, 2], "facing": 90 },
+    { "kind": "crates", "room": "cargo_hold", "at": [16, 30.1], "size": [4, 1.6, 1.8], "facing": 180 },
+    { "kind": "crates", "room": "cargo_hold", "at": [28.8, 19], "size": [2.5, 2.8, 2.4], "facing": 270 },
+    { "kind": "spares", "room": "shaft", "at": [11.7, 5.6], "size": [1.2, 1.3, 1.4], "facing": 90 }
+  ]
+}

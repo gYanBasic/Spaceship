@@ -502,6 +502,12 @@ export const ArmsMixin = {
         h = this.cast(b.p, dir, len);
       b.t += DT;
       b.pp = b.p.clone();
+      const wall = this.map && this.map.ray(b.p, dir, len); // in the ship: walls, machines and shut doors stop a bolt
+      if (wall && (!h || wall.t < h.t)) {
+        b.dead = true;
+        this.emit('scorch', { p: wall.p, n: wall.n, ground: true });
+        continue;
+      }
       if (!h) {
         b.p.addScaledVector(dir, len);
         if (b.p.y < 0.03) {
@@ -546,18 +552,20 @@ export const ArmsMixin = {
       r = 0.1 + 0.18 * F.load;
     if (!F.beam) F.beam = { n: 0 };
     const B = F.beam,
-      h = this.cast(p, d, 40);
+      h0 = this.cast(p, d, 40),
+      wall = this.map && this.map.ray(p, d, h0 ? h0.t : 40), // in the ship the beam ends on a wall
+      h = wall ? null : h0;
     B.a = p;
     B.d = d;
     B.r = r;
     B.n++;
-    let end = h ? h.p : p.clone().addScaledVector(d, 40);
+    let end = h ? h.p : wall ? wall.p : p.clone().addScaledVector(d, 40);
     if (d.y < -0.01) {
       const t = -p.y / d.y;
       if (t < p.distanceTo(end)) end = p.clone().addScaledVector(d, t);
     }
     B.b = end;
-    B.hit = !!h;
+    B.hit = !!h || !!wall;
     F.root.applyImpulse(
       d
         .clone()
@@ -565,7 +573,10 @@ export const ArmsMixin = {
         .multiplyScalar(-420 * (0.5 + F.load) * DT),
       true,
     );
-    if (!h) return;
+    if (!h) {
+      if (wall && B.n % 4 === 0) this.emit('burn', { p: wall.p, n: wall.n });
+      return;
+    }
     const q = h.part;
     if (q.z && q.z.alive && !q.gone) {
       q.z.root &&

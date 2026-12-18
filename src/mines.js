@@ -85,8 +85,15 @@ export const MinesMixin = {
         m.v.y -= G * DT;
         const step = m.v.length() * DT,
           dir = m.v.clone().normalize(),
-          h = this.cast(m.p, dir, step + 0.06);
-        if (h) {
+          h = this.cast(m.p, dir, step + 0.06),
+          wall = this.map && this.map.ray(m.p, dir, step + 0.06);
+        if (wall && (!h || wall.t < h.t)) {
+          // in the ship a mine sticks to a wall, a machine or a shut door like it does to the floor
+          m.ground = true;
+          m.n = wall.n.clone();
+          m.p.copy(wall.p).addScaledVector(wall.n, 0.05);
+          this.emit('stick', { p: m.p.clone(), n: m.n.clone(), what: 'wall' });
+        } else if (h) {
           const p = h.part,
             at = h.p.clone().addScaledVector(dir, -0.05);
           m.part = p;
@@ -136,6 +143,13 @@ export const MinesMixin = {
     const c = p.world(new V3(...p.b.mid));
     return Math.max(0, c.distanceTo(w.at) - p.rad * 0.7);
   },
+  // in the ship, a wall between the blast and something shelters it
+  walled(w, c) {
+    if (!this.map) return false;
+    const d = c.clone().sub(w.at),
+      L = d.length();
+    return L > 0.1 && !!this.map.ray(w.at, d.divideScalar(L), L);
+  },
   away(w, c, lift = 0.3) {
     const d = c.clone().sub(w.at);
     if (d.lengthSq() < 1e-4) d.copy(w.n);
@@ -155,7 +169,7 @@ export const MinesMixin = {
       const reached = d => d <= w.r; // the front passes over each thing once
       // the giant: what the blast reaches first is hurt and kicked; its body is pushed by how near the blast came to what carries it, body and legs
       // (a mine on the tail tip whips the tail, it does not knock the whole giant over; one at its feet takes them away)
-      if (M.alive && !w.done.has(M)) {
+      if (M.alive && !w.done.has(M) && !this.walled(w, M.pos)) {
         let d = 1e9;
         for (const p of this.parts) if (p.owner === 'M' && (!p.limb || p.attached)) d = Math.min(d, this.reachOf(w, p));
         if (d < MINE.R && reached(d)) {
@@ -195,7 +209,7 @@ export const MinesMixin = {
       }
       // each robot: thrown off its feet if the change of speed is more than its feet can take, the same rule as any other hit
       for (const z of this.mobs) {
-        if (!z.alive || w.done.has(z)) continue;
+        if (!z.alive || w.done.has(z) || this.walled(w, z.pos.clone().setY(0.9))) continue;
         let d = 1e9;
         for (const k in z.parts) d = Math.min(d, this.reachOf(w, z.parts[k]));
         if (d >= MINE.R || !reached(d)) continue;
@@ -243,7 +257,7 @@ export const MinesMixin = {
       // each fighter: a shove like any other, and too much takes their feet
       for (const c of this.crew) {
         const F = this.bind(c).F;
-        if (!F.up || w.done.has(F)) continue;
+        if (!F.up || w.done.has(F) || this.walled(w, F.pos.clone().setY(1))) continue;
         const d = Math.max(
           0,
           F.pos
@@ -263,7 +277,7 @@ export const MinesMixin = {
       if (this.crew[w.by]) this.bind(this.crew[w.by]);
       // everything loose: pieces, the dead, a fallen fighter
       for (const p of this.parts) {
-        if (!p.rb || p.attached || w.done.has(p) || (p.z && p.z.alive)) continue;
+        if (!p.rb || p.attached || w.done.has(p) || (p.z && p.z.alive) || this.walled(w, p.p)) continue;
         const d = this.reachOf(w, p);
         if (d >= MINE.R || !reached(d)) continue;
         w.done.add(p);

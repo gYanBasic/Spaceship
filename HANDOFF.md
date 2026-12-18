@@ -66,6 +66,12 @@ WASD move, mouse aim, 1/2/3/4 or X weapon, left click attack (hold to repeat), r
 | `src/drive.js` | `Driver`: one player's keys and mouse turned into orders for their fighter. The page and the host both use it, so they decide alike |
 | `src/net.js` | A shared game: `encodeState` (host: state to bytes, only what each player lacks, kept in a `Seen`), `readIntent`, and `Mirror` (page: a stand-in for the simulation that the view draws) |
 | `tools/host.mjs`, `tools/host-run.mjs` | The host of a shared game: serves the page, runs the one fight, sends it 30 times a second |
+| `data/rooms.json` | The ship as plain data: area styles, rooms (rect, height, style, spawn spots, `part_of`, `glass`), doors (rooms, spot, width, optional `lock`), machines (id, kind, room, spot, size, facing), props (crate stacks), guard posts. Units and conventions are in its `about` field |
+| `src/map.js` | `ShipMap`: walls from a grid (any cell within `wall` m of floor that is not floor or doorway), merged into boxes; `roomAt`, `doorAt`, `route` (doors, Dijkstra, farthest clear waypoint; doors too narrow or locked are skipped unless keys open them), `clear`, `ray`, `free`, `setLocked`. One per game: shut doors are game state |
+| `src/machines.js` | Cube shapes of each machine and prop kind (`machineGrid`), coarser cubes than a robot's (`CUBE` 0.18 m) |
+| `src/shipview.js` | Drawing the ship: floors by style (plates, tiles, grates, rough; wear stains; markings), walls as one instanced mesh of boxes with fittings by style (pipes, panels, trays, ribs), glass, door frames, striped locked doors, machines; the cutaway |
+
+The ship (`map: 'ship'`; the default `'arena'` is the old open disc, unchanged): `sim.map` is the `ShipMap` (null in the arena), `sim.machines` maps machine id to `{ id, kind, room, p, size, yaw, box, col }` (unbreakable placeholders for now), `sim.roomAt(x, z)`, `sim.route(from, to, r | { r, keys })` gives the next point to walk to, `sim.lock(id)` / `sim.unlock(id)` shut and open a locked door (body added or removed, event `door`). Walls, machines, props and shut doors are fixed boxes in the ground group (`sim.statics` holds their collider handles, which fighter contacts ignore). The giant (`GIANT_R` 1.6 m in `src/monster.js`) and the robots (`MOB_R` 0.45 in `src/zombies.js`) walk by `map.route` when the fighter is not in clear line; the giant does not attack through walls. Robots tagged `z.keys = [...]` are routed through those locked doors (the door does not yet open for them). Guards (`z.guard` = machine id) stand at the map's guard posts, wake only when a fighter comes near, and are not replaced; they spawn only when `mobs` > 0.
 
 Several fighters: `sim.crew` holds `{ i, F, S }` for each. Fighter code works on `this.F` and `this.S`, so the simulation binds each one in turn (`sim.bind(c)`) and ends each step bound to `sim.crew[sim.me]`. The giant and the robots hunt the nearest standing fighter (`foeOf`). Events, bolts, mines and blasts carry `who` or `by`: which fighter they belong to.
 
@@ -101,7 +107,9 @@ node tools/checks/film-robots.mjs         close-ups of each weapon against one r
 node tools/checks/film-mines.mjs          a mine on a robot, on the giant from behind, and three set off by E in front of a pack
 node tools/check.mjs same                 the same seeded fight with each weapon: compare with an earlier run to prove a change altered nothing
 node tools/check.mjs duo net netsize      two fighters; a shared game encoded and read back; where its bytes go
-node tools/host.mjs                       host a shared game at http://localhost:8080 (build first)
+node tools/check.mjs rooms                the ship: starts, the giant and robots finding the way, nothing in walls, bolts/beam/mines at walls, locks, mirror, step time (SEED=n)
+node tools/checks/film-rooms.mjs          screenshots of each room, the cutaway, the giant at the big door, a locked door shut and open (rooms-*.png)
+node tools/host.mjs                       host a shared game at http://localhost:8080 (build first; MAP=arena for the old disc)
 node tools/netplay.mjs                    with a host running: a real page and a bot play together, with screenshots
 ```
 
@@ -125,6 +133,7 @@ node tools/netplay.mjs                    with a host running: a real page and a
 | `duo` | Two fighters, 60 s | Sword and gun: 19 robots killed, 0.57 ms a step; the giant and robots split between the two |
 | `net` | Encode every 4 steps, read back into a mirror, compare | No mismatches in parts, places or cubes over six 40 s fights |
 | `pack` | Fighter standing still in a pack | Sword reflex blocks nearly every swipe; mallet about 4 falls a minute, gun 6 |
+| `rooms` | The ship: do the giant and robots find the fighters through the doors, does anything end up in a wall, do walls stop shots, do locks hold? | Giant within 7 m after 3.9 s; first robot from the hold after 27 to 60 s (seeds 1 to 6), all 6 within 120 s; nothing stuck in walls; bolts, beam and mines stop at the wall face; locked door holds and opens; mirror builds the same rooms; step 0.42 ms ship against 0.36 arena (6 robots) |
 
 Results vary a little between runs because the fights use random choices. For trials with changed settings, bundle and call directly, because npm on Windows mangles the JSON:
 
@@ -153,10 +162,14 @@ node tools/out/trial.mjs slam tail '{"force":0.2}'
 - **Two fighters:** never keep `this.F` across a call that may bind another fighter; use `sim.bind(c)` and bind back. A part's `fi` says whose it is.
 - **Shapes travel by `version`:** any code that changes a part's cubes must bump `part.version` (or call `refresh()`), or a shared game never sends the change and the page never redraws it.
 - The `same` baseline lives only in the scratchpad of the session that made it; rerun `same` before a change to get a fresh one.
+- **Ship map:** the page starts in the ship (`PLAY` in `src/main.js`), checks in the arena (`new Sim()` default). Page tools that need the old setup set `__demo.sim.cfg.map = 'arena'` before `reset()` (`play.mjs` and the film scripts do). A new map object is built at every reset, so never keep a room or door object across a reset; compare by id (the cutaway once broke this way).
+- **The giant's tail is about 9 m long** and collides with walls. Giant spawn spots need about 9 m of room behind them, or the tail starts inside a wall and pins the giant in place.
+- Walls in `data/rooms.json`: rooms must not overlap and need at least `wall` (1 m) between them; a door must lie within both rooms' shared edge. `ShipMap` throws on a bad door. Floor heights other than 0 are not supported yet (warned).
 - Robot parts have `owner: 'Z'` and `p.z`; most giant-only code skips them with `!p.z`. Living robots are burned (`scorchMob`), not bored, by bolts, so bolts do not tunnel through their own holes.
 
 ## Latest changes
 
+- Newest (18 December 2026): **rooms** (Alpha 0.1, step 2, first half). `map: 'ship'` loads `data/rooms.json`: fabrication bay (players start here), reactor room with a glass-walled reactor core and a locked coolant and power chamber (pump, breaker), the shaft with a locked gravity cage, the cargo hold (robots, crates, scrap). Unbreakable walls; the giant and robots route through doors; bolts, beam and mines stop at walls (mines stick to them) and walls shelter things from a blast; a cutaway lowers walls between the camera and the fighter; each area has its own style (engineering, production, maintenance, storage) kept as data. The page and the shared game use the ship; the arena stays the default for checks and is byte-for-byte unchanged (`same`).
 - Newest (18 December 2026): **two players** (Alpha 0.1, step 1). The simulation holds a crew of fighters. `tools/host.mjs` runs the fight in Node and serves the page; each player's page sends input and draws what the host sends. Pieces of a robot that lose cubes to a laser or mine are now redrawn (they kept their old cubes before). Git set up here (local only, no remote).
 - Before that, the same day: sticky mines, the fourth weapon (`src/mines.js`, key 4). Robot debris now flies off rust coloured, not violet.
 - Before that, the same day: small zombie robots (`src/zombies.js`); Q is now thrust for the sword and leap slam only for the mallet; the gun has no block and no Q; fire, plasma and laser are red with a white core; arms follow smoothly (elbow memory in `knee`, `follow` in `src/math.js`, a fixed wrist lead in over strokes), so the overhead mallet no longer twists the hands. The thrust lines up on the nearest body ahead (`lineUp`), so it no longer passes between the giant's legs.
@@ -170,6 +183,12 @@ Before that:
 
 ## Known limits
 
+- Ship: machines are unbreakable placeholders; the systems graph is not linked yet. Locks are stored (`card`, `power`) but only `sim.lock` / `sim.unlock` change them; nothing in play opens them yet, and a keyed robot is routed through a shut door without it opening.
+- Ship: everything is on one floor level (y = 0); the shaft is only drawn tall. Start spots all face north (other facings are stored but not used).
+- Ship: the giant's arms and wings do not collide with walls (they never collided with the floor either), so a claw can reach a little way into a wall. Its tail does collide.
+- Ship: the giant waits short of doors narrower than 4.2 m (the shaft doors are 3 m), so it stays in the reactor room and the bay. It could still squeeze through one if pushed.
+- Ship: guards are ordinary robots at a post; they wake when a fighter is near and then hunt like any robot. Real guard behaviour comes later.
+- Ship: a mine's blast is blocked by a wall only on the straight line from blast to target (good enough at 3.4 m).
 - Shared game: about 150 to 230 KB/s to each player (30 messages a second; roughly 120 moving parts at 19 bytes each, plus a 1.4 KB JSON head). Fine on a home network; to cut it, send poses of whole bodies instead of every part, or fewer messages for still debris.
 - Shared game: the page draws between the last two messages it has, with no buffer, so a late message shows as a small jump.
 - Shared game: an empty player slot still has a fighter standing in the arena. The giant may go for it.
@@ -192,7 +211,7 @@ Before that:
 
 - Feedback on the robots, thrust, colours and the mallet hand fix (opened for them on 18 December 2026), and on the sticky mines.
 - Git: local repository only. Do not create a remote (GitHub or other) without a yes.
-- The game is heading toward a ship ARPG; the design is in the Claude Docs doc "VoxelClash game design" (https://claude.ai/artifact/SGLx1JW2T23S9CU1BsC7Tr). Alpha 0.1 build order is there; step 1 (two players) is done, step 2 is rooms and the systems graph.
+- The game is heading toward a ship ARPG; the design is in the Claude Docs doc "VoxelClash game design" (https://claude.ai/artifact/SGLx1JW2T23S9CU1BsC7Tr). Alpha 0.1 build order is there; step 1 (two players) is done, step 2 is rooms (done) and the systems graph.
 
 ## Ideas mentioned, not requested
 

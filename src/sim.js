@@ -9,6 +9,7 @@ import { ContactMixin } from './contact.js';
 import { ArmsMixin, ARMS, HARM } from './arms.js';
 import { MobsMixin } from './zombies.js';
 import { MinesMixin } from './mines.js';
+import { mapNamed } from './map.js';
 export { DT };
 
 export const DEFAULTS = {
@@ -26,6 +27,7 @@ export const DEFAULTS = {
   mobs: 0, // how many small robots to keep in the arena (the page starts with 6)
   foe: 'any', // any | tail | claw | wing | leg | swat | none
   players: 1, // fighters in the arena; each is driven by its own player
+  map: 'arena', // arena: the open disc of the first demo | ship: the rooms, doors and machines in data/rooms.json
 };
 export const ready = () => RAPIER.init();
 
@@ -79,7 +81,15 @@ export class Sim {
         .setCollisionGroups(groups(GROUP.ground, 0xffff)),
       w.createRigidBody(RAPIER.RigidBodyDesc.fixed()),
     );
-    this.makeMonster();
+    // the ship: walls and machines are fixed bodies in the ground group, so everything that meets the floor meets them too
+    this.statics = new Set();
+    this.machines = new Map();
+    this.map = mapNamed(this.cfg.map);
+    if (this.map) {
+      this.buildMap();
+      const s = this.map.rooms.flatMap(r => r.giant)[0] || { x: 0, z: 0, yaw: 0 };
+      this.makeMonster(new V3(s.x, 0, s.z), s.yaw);
+    } else this.makeMonster();
     this.crew = [];
     const n = Math.max(1, this.cfg.players | 0);
     for (let i = 0; i < n; i++) {
@@ -96,6 +106,72 @@ export class Sim {
   }
   emit(type, o) {
     this.events.push({ type, who: this.who, ...o });
+  }
+
+  // ================================================================ the ship's rooms (only when cfg.map is not 'arena')
+  // Walls and machines become fixed boxes. Machines are unbreakable placeholders for now, each kept by id in sim.machines.
+  buildMap() {
+    this.fixedBody = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    this.doorCols = new Map();
+    for (const b of this.map.walls) this.box(b);
+    for (const m of this.map.machines.values()) this.machines.set(m.id, { ...m, col: this.box(m.box) });
+    for (const m of this.map.props) this.box(m.box);
+    for (const d of this.map.doors) if (d.locked) this.doorCols.set(d.id, this.box(d.box));
+  }
+  // one fixed box in the ground group: { x0, x1, y0, y1, z0, z1 }
+  box(b) {
+    const c = this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid((b.x1 - b.x0) / 2, (b.y1 - b.y0) / 2, (b.z1 - b.z0) / 2)
+        .setTranslation((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2)
+        .setFriction(0.3)
+        .setCollisionGroups(groups(GROUP.ground, 0xffff)),
+      this.fixedBody,
+    );
+    this.statics.add(c.handle);
+    return c;
+  }
+  // A locked door is a solid slab until opened. lock / unlock shut and open it (a card, a power cut: later steps decide when).
+  lock(id) {
+    const d = this.map && this.map.doors.find(d => d.id === id);
+    if (!d || !d.lock || d.locked) return false;
+    this.map.setLocked(id, true);
+    this.doorCols.set(id, this.box(d.box));
+    this.emit('door', { id, locked: true, p: d.at.clone() });
+    return true;
+  }
+  unlock(id) {
+    const d = this.map && this.map.doors.find(d => d.id === id);
+    if (!d || !d.locked) return false;
+    this.map.setLocked(id, false);
+    const c = this.doorCols.get(id);
+    this.statics.delete(c.handle);
+    this.world.removeCollider(c, true);
+    this.doorCols.delete(id);
+    this.emit('door', { id, locked: false, p: d.at.clone() });
+    return true;
+  }
+  roomAt(x, z) {
+    return this.map ? this.map.roomAt(x, z) : null;
+  }
+  // The next point to walk toward on the way from `from` to `to` (straight there in the arena).
+  // o: the walker's radius, or { r, keys }: keys (door ids, cards or power nodes) let it be routed through those locked doors.
+  route(from, to, o = 0.4) {
+    return this.map ? this.map.route(from, to, o).p : to.clone().setY(0);
+  }
+  // Where a giant comes in: the map's first giant spot well away from every fighter, or else the farthest one.
+  giantSpot() {
+    const spots = this.map.rooms.flatMap(r => r.giant);
+    let best = spots[0],
+      bd = -1;
+    for (const s of spots) {
+      const d = Math.min(...this.crew.map(c => Math.hypot(c.F.pos.x - s.x, c.F.pos.z - s.z)));
+      if (d > 9) return s;
+      if (d > bd) {
+        bd = d;
+        best = s;
+      }
+    }
+    return best;
   }
 
   // ================================================================ more than one fighter

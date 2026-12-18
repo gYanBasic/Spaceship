@@ -99,7 +99,7 @@ export const ContactMixin = {
       spot = null;
     for (const col of [F.col, sh.col])
       this.world.contactPairsWith(col, o => {
-        if (o.handle === this.ground.handle) return;
+        if (o.handle === this.ground.handle || this.statics.has(o.handle)) return; // floor, walls and machines are not blows
         let w = 0;
         this.world.contactPair(col, o, mf => {
           for (let i = 0; i < mf.numContacts(); i++) w += mf.contactImpulse(i);

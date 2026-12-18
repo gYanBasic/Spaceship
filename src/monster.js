@@ -50,6 +50,7 @@ const LEGS = {
 };
 const CLAW_GO = 0.28,
   TURN = 0.85; // TURN: how fast it can shuffle round to face something. A runner close by is quicker
+export const GIANT_R = 1.6; // room the giant keeps around its middle when finding its way: doors under 2 * GIANT_R + 1 m (4.2) are too narrow for it
 
 export const MonsterMixin = {
   respawnMonster() {
@@ -73,8 +74,13 @@ export const MonsterMixin = {
     }
     const at = new V3(),
       d = F.pos.clone().setY(0);
-    if (d.length() < 7) at.copy(F.pos).setY(0).addScaledVector(yawDir(F.facing), 8);
-    if (at.length() > 14) at.copy(F.pos).setY(0).addScaledVector(d.normalize(), -8);
+    if (this.map) {
+      const s = this.giantSpot(); // in the ship it comes in from one of its own spots, never through a wall
+      at.set(s.x, 0, s.z);
+    } else {
+      if (d.length() < 7) at.copy(F.pos).setY(0).addScaledVector(yawDir(F.facing), 8);
+      if (at.length() > 14) at.copy(F.pos).setY(0).addScaledVector(d.normalize(), -8);
+    }
     this.makeMonster(at, yawOf(d.copy(F.pos).sub(at)));
     this.poseMonster();
     for (const p of this.parts) if (p.owner === 'M') p.save();
@@ -302,10 +308,20 @@ export const MonsterMixin = {
     const a = m.act;
     if (m.down > 0 || m.stun > 0) acc = 4;
     else if (!a) {
-      want = clamp(face * 3.2, -TURN, TURN) * c.speed * (m.weighed ? 0.35 : 1);
-      if (dist > 4.4 && c.foe !== 'none' && Math.abs(face) < 0.8) m.move.copy(toward).multiplyScalar(3.9 * c.speed);
-      this.choose(dist, face);
-      m.weighed = Math.abs(face) > 0.75 && this.menacing() && dist < 7.5; // caught flat-footed: it will not get round in time
+      // in the ship, a fighter out of straight reach is walked to through the doors, and not attacked through a wall
+      const way = this.map && c.foe !== 'none' ? this.map.route(m.pos, F.pos, GIANT_R) : null;
+      if (way && !way.direct) {
+        const go = way.p.clone().sub(m.pos).setY(0),
+          turn = wrap(yawOf(go) - m.yaw);
+        want = clamp(turn * 3.2, -TURN, TURN) * c.speed;
+        if (go.length() > 1 && Math.abs(turn) < 0.8) m.move.copy(go.normalize()).multiplyScalar(3.9 * c.speed);
+        m.weighed = false;
+      } else {
+        want = clamp(face * 3.2, -TURN, TURN) * c.speed * (m.weighed ? 0.35 : 1);
+        if (dist > 4.4 && c.foe !== 'none' && Math.abs(face) < 0.8) m.move.copy(toward).multiplyScalar(3.9 * c.speed);
+        this.choose(dist, face);
+        m.weighed = Math.abs(face) > 0.75 && this.menacing() && dist < 7.5; // caught flat-footed: it will not get round in time
+      }
     } else {
       a.t += DT;
       const next = p => {

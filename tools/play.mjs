@@ -22,7 +22,9 @@ const watch = async (n, ms) => {
   console.log(n.padEnd(22), [...seen].join(' > '));
 };
 try {
-  await run("__demo.sim.cfg.mobs = 0; __demo.setFoe('none'); __demo.reset()");
+  // the page starts in the ship; these tests were made for the open arena (the giant close by), so they run there.
+  // The ship gets its own part at the end.
+  await run("__demo.sim.cfg.map = 'arena'; __demo.sim.cfg.mobs = 0; __demo.setFoe('none'); __demo.reset()");
   await nap(300);
   say('start', await state());
   for (const k of ['KeyW', 'KeyA', 'KeyS', 'KeyD']) {
@@ -264,6 +266,35 @@ try {
       `new Promise(ok => { const t = []; let a = performance.now(); const f = () => { const b = performance.now(); t.push(b - a); a = b; if (t.length % 45 === 0) __demo.sim.use(['attack', '${skill[arm]}', 'bash'][t.length / 45 % 3]); t.length < 900 ? requestAnimationFrame(f) : (t.sort((x, y) => x - y), ok({ median: t[450], p95: t[855], worst: t[899] })); }; f(); })`,
     );
     console.log('frame ms', arm, fps);
+  }
+  // the ship, the page's own map: real keys walk the fighter into walls, which hold; the giant comes in through the big door
+  {
+    await run("__demo.sim.cfg.map = 'ship'; __demo.sim.cfg.mobs = 6; __demo.setFoe('any'); __demo.reset()");
+    await press('Digit1');
+    await nap(500);
+    const ship = () =>
+      run(
+        `JSON.stringify((() => { const s = __demo.sim, F = s.F, m = s.map, r = m.roomAt(F.pos.x, F.pos.z), g = m.roomAt(s.M.pos.x, s.M.pos.z); return { room: r ? r.id : 'doorway', pos: [+F.pos.x.toFixed(2), +F.pos.z.toFixed(2)], inWall: !m.walkable(F.pos.x, F.pos.z) && !m.doorAt(F.pos.x, F.pos.z), giant: g ? g.id : 'doorway', giantGap: +Math.hypot(s.M.pos.x - F.pos.x, s.M.pos.z - F.pos.z).toFixed(1), robots: s.mobs.filter(z => z.alive).length, machines: s.machines.size }; })())`,
+      ).then(JSON.parse);
+    say('ship start', await ship());
+    for (const [k, ms] of [
+      ['KeyA', 3500],
+      ['KeyS', 3500],
+      ['KeyD', 2500],
+    ]) {
+      await key('keyDown', k);
+      await nap(ms);
+      await key('keyUp', k);
+      say('ship held ' + k, await ship());
+    }
+    await shot('play-ship-wall');
+    await nap(2500);
+    say('ship later', await ship());
+    await shot('play-ship');
+    const fps = await run(
+      `new Promise(ok => { const t = []; let a = performance.now(); const f = () => { const b = performance.now(); t.push(b - a); a = b; t.length < 600 ? requestAnimationFrame(f) : (t.sort((x, y) => x - y), ok({ median: t[300], p95: t[570], worst: t[599] })); }; f(); })`,
+    );
+    console.log('frame ms ship', fps);
   }
   await shot('play-end');
 } finally {

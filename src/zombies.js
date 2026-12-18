@@ -29,7 +29,8 @@ export const ROBOT_KG = 80,
   ROBOT_LIFE = 9;
 export const KNOCK = 2.4; // a change of speed (m/s) in one step that takes a robot's feet away
 const H = 0.88,
-  G = 28; // H: capsule middle when standing
+  G = 28, // H: capsule middle when standing
+  MOB_R = 0.45; // room a robot keeps from walls and door frames when finding its way
 const LEGS = {
   stride: v => 0.75 + 0.45 * v,
   plant: v => clamp(0.68 - 0.05 * v, 0.5, 0.66),
@@ -70,13 +71,35 @@ export const MobsMixin = {
     this.corpses = [];
     this.mobWait = 1.5;
     for (let i = 0; i < this.cfg.mobs; i++) this.spawnMob(true);
+    // guard posts in the ship (only when there are robots at all): dozing until a fighter comes near, never sent elsewhere
+    if (this.map && this.cfg.mobs > 0)
+      for (const g of this.map.guards)
+        for (let k = 0; k < g.count; k++) {
+          const a = (k / g.count) * 2 * Math.PI,
+            z = this.spawnMob(true, this.map.free(new V3(g.x + Math.sin(a) * 1.3, 0, g.z + Math.cos(a) * 1.3), 0.4));
+          if (z) z.guard = g.machine;
+        }
   },
   // Asleep: scattered about the arena, slumped where they stand. Otherwise: shambling in from the edge.
-  spawnMob(asleep) {
+  // In the ship both come from the map's robot spots (the cargo hold), a little apart, never close to a fighter.
+  spawnMob(asleep, post = null) {
     const F = this.F,
       m = this.M;
-    let at = null;
-    for (let k = 0; k < 40 && !at; k++) {
+    let at = post;
+    const spots = this.map ? this.map.rooms.flatMap(r => r.robots) : null;
+    for (let k = 0; k < 40 && !at && spots; k++) {
+      const s = spots[(Math.random() * spots.length) | 0],
+        p = new V3(s.x + (Math.random() - 0.5) * 2, 0, s.z + (Math.random() - 0.5) * 2);
+      this.map.free(p, 0.4);
+      if (
+        this.crew.some(c => p.distanceTo(c.F.pos) < (asleep ? 6 : 9)) ||
+        (m.alive && p.distanceTo(m.pos.clone().setY(0)) < 4.5) ||
+        this.mobs.some(z => z.alive && z.pos.distanceTo(p) < 1.5)
+      )
+        continue;
+      at = p;
+    }
+    for (let k = 0; k < 40 && !at && !spots; k++) {
       const a = Math.random() * 2 * Math.PI,
         r = asleep ? 6 + Math.random() * 9 : 15 + Math.random() * 3,
         p = new V3(Math.sin(a) * r, 0, Math.cos(a) * r);
@@ -164,7 +187,7 @@ export const MobsMixin = {
     for (const k of this.crew) k.F.held = 0;
     for (const z of this.mobs)
       if (z.alive) {
-        alive++;
+        if (!z.guard) alive++; // guards are extra and are not replaced
         const foe = this.bind(this.foeOf(z)); // each robot goes for the nearest fighter
         this.thinkMob(z);
         if (z.alive && z.grab > 0 && !z.rag) foe.F.held++;
@@ -249,7 +272,7 @@ export const MobsMixin = {
       case 'doze':
         lit = 0.08 + (Math.random() < 0.012 ? 0.5 : 0);
         goal = z.yaw;
-        if ((dist < 6.5 && F.up) || (dist < 10 && this.menacing()) || z.t > 9 + (z.seed % 12)) {
+        if ((dist < 6.5 && F.up) || (dist < 10 && this.menacing()) || (z.t > 9 + (z.seed % 12) && !z.guard)) {
           set('wake');
           this.emit('zwake', { p: z.pos.clone().setY(1.7) });
         }
@@ -319,8 +342,11 @@ export const MobsMixin = {
           z.pace *
           (0.55 + 0.45 * Math.abs(Math.sin(this.time * 2.6 + z.seed))) *
           (z.crawl ? 0.55 : 1);
-        if (Math.abs(face) > 1.1) speed *= 0.2;
-        const steer = to.clone().normalize();
+        // in the ship, the way to a fighter in another room goes through the doors
+        const way = this.map ? this.map.route(z.pos, F.pos, z.keys ? { r: MOB_R, keys: z.keys } : MOB_R) : null,
+          go = way && !way.direct ? way.p.clone().sub(z.pos).setY(0) : to;
+        if (Math.abs(way && !way.direct ? wrap(yawOf(go) - z.yaw) : face) > 1.1) speed *= 0.2;
+        const steer = go.clone().normalize();
         for (const o of this.mobs)
           if (o !== z && o.alive) {
             const d = z.pos.clone().sub(o.pos).setY(0),
@@ -517,6 +543,7 @@ export const MobsMixin = {
     z.jmap = {};
     if (this.F.pos.distanceTo(z.pos) < 0.9)
       z.pos.addScaledVector(z.pos.clone().sub(this.F.pos).setY(0).normalize(), 0.9 - this.F.pos.distanceTo(z.pos));
+    if (this.map) this.map.free(z.pos, 0.3); // never stand up inside a wall
     z.root.setEnabled(true);
     z.root.setTranslation({ x: z.pos.x, y: z.crawl ? 0.3 : H, z: z.pos.z }, true);
     z.root.setLinvel({ x: 0, y: 0, z: 0 }, true);

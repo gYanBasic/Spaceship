@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { V, COLOR, MAT } from './voxels.js';
 import { Weapon, Shield, Flares } from './plasma.js';
 import { Arms } from './armsview.js';
+import { ShipView, SHIP_SKY } from './shipview.js';
 
 const C = { ground: 0x6f8c8a, disc: 0x86a29d, ring: 0x5d7876, far: 0x6f8c8a, sun: 0xfff1d8, sky: 0xa9c0cf };
 const HOT = [
@@ -136,6 +137,7 @@ export class View {
     const tones = new THREE.DataTexture(new Uint8Array([96, 150, 222, 255]), 4, 1, THREE.RedFormat);
     tones.minFilter = tones.magFilter = THREE.NearestFilter;
     tones.needsUpdate = true;
+    this.tones = tones;
     this.mat = this.lit(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones }), true);
     this.floorMat = this.lit(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones }), false);
     this.makeGhost();
@@ -229,9 +231,29 @@ export class View {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     g.setIndex(idx);
-    const m = new THREE.Mesh(g, this.floorMat);
+    const m = (this.field = new THREE.Mesh(g, this.floorMat));
     m.receiveShadow = true;
     this.scene.add(m);
+  }
+  // The arena's field, or the ship's rooms (built once per map name; a reset only hands over the new game's doors).
+  level(sim) {
+    const map = sim.map || null,
+      name = map ? map.name : null;
+    if (name !== this.levelName) {
+      if (this.ship) this.ship.dispose();
+      this.ship = null;
+      this.levelName = name;
+      this.field.visible = !map;
+      this.scene.background.set(map ? SHIP_SKY : C.far);
+      if (map)
+        this.ship = new ShipView(this.scene, map, {
+          floorMat: this.floorMat,
+          partMat: this.mat,
+          tones: this.tones,
+          partGeometry,
+        });
+    }
+    if (this.ship) this.ship.map = map;
   }
 
   makeGhost() {
@@ -576,6 +598,7 @@ export class View {
       Q = new THREE.Quaternion(),
       now = sim.time;
     this.uni.uTime.value = now;
+    this.level(sim);
     for (const [p, m] of this.meshes)
       if (!sim.parts.has(p)) {
         this.scene.remove(m);
@@ -682,10 +705,16 @@ export class View {
     this.bitMesh.instanceMatrix.needsUpdate = true;
     this.bitMesh.instanceColor.needsUpdate = true;
     this.robotEyes(sim);
-    // camera: high, tilted, following the fighter but leaning toward the monster
+    // camera: high, tilted, following the fighter but leaning toward the monster (in the ship, only when nothing solid is between)
     const m = sim.M.alive || !sim.M.body ? sim.M.pos : sim.M.body.p,
-      gap = Math.hypot(F.pos.x - m.x, F.pos.z - m.z),
-      want = P.copy(F.pos).lerp(m, gap < 12 ? 0.45 : Math.max(0, 0.45 - (gap - 12) * 0.1));
+      gap = Math.hypot(F.pos.x - m.x, F.pos.z - m.z);
+    let lean = gap < 12 ? 0.45 : Math.max(0, 0.45 - (gap - 12) * 0.1);
+    if (sim.map) {
+      const see = sim.map.clear(F.pos, m, 0) ? 1 : 0;
+      this.see = this.see === undefined ? see : this.see + (see - this.see) * Math.min(1, real * 3);
+      lean *= this.see;
+    }
+    const want = P.copy(F.pos).lerp(m, lean);
     want.y = 2.1 + F.air * 0.3;
     this.focus.lerp(want, 1 - Math.exp(-real * 4));
     this.shake *= Math.exp(-real * 11);
@@ -698,6 +727,7 @@ export class View {
       this.focus.z + Math.cos(this.turn) * Math.cos(pitch) * d + (Math.random() - 0.5) * j,
     );
     this.cam.lookAt(this.focus.x, this.focus.y, this.focus.z);
+    if (this.ship) this.ship.update(F.pos, this.turn, real);
     this.sun.position.set(this.focus.x - 17, 26, this.focus.z + 7);
     this.sun.target.position.copy(this.focus);
     this.r.render(this.scene, this.cam);

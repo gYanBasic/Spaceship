@@ -1,5 +1,6 @@
 // films the new pieces up close: one robot in front of the fighter, struck by each weapon; then a pack; then the overhead mallet stroke
 import { run, shot, close } from '../page.mjs';
+await run("__demo.sim.cfg.map = 'arena'"); // these films were made for the open arena; the page starts in the ship
 const go = n => run(`__demo.go(${n})`),
   seq = async (name, ns) => {
     for (const [i, n] of ns.entries()) {

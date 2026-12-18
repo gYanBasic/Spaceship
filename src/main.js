@@ -59,7 +59,7 @@ const SKILLS = [
     gun: { name: 'Laser gun', attack: 'Laser bolts', bash: 'Laser beam (hold to load)', dodge: 'Dodge' },
     mines: { name: 'Sticky mines', attack: 'Throw a mine', bash: 'Set them all off', dodge: 'Dodge' },
   },
-  PLAY = { mobs: 6 }; // the page starts with a pack of small robots; the checks start without
+  PLAY = { mobs: 6, map: 'ship' }; // the page starts in the ship with a pack of small robots; the checks start in the arena without
 
 async function start() {
   if (!NET) await ready();
@@ -341,7 +341,7 @@ async function start() {
     wish.set(k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft'), 0, k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp'));
     if (wish.lengthSq() > 1) wish.normalize();
     wish.applyAxisAngle(up, view.turn);
-    if (sim.F.pos.length() > 22 && wish.dot(sim.F.pos) > 0) wish.set(0, 0, 0);
+    if (!sim.map && sim.F.pos.length() > 22 && wish.dot(sim.F.pos) > 0) wish.set(0, 0, 0); // in the ship the walls do this
     ray.setFromCamera(mouse, view.cam);
     ray.ray.intersectPlane(plane, aim);
     if (sim.M.alive || sim.mobs.length) {

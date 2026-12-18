@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { Grid } from './voxels.js';
 import { Part } from './core.js';
 import { ARMS } from './arms.js';
+import { mapNamed } from './map.js';
 
 const V3 = THREE.Vector3,
   Q4 = THREE.Quaternion,
@@ -74,7 +75,9 @@ export function encodeState(sim, me, seen, events) {
     head = {
       t: sim.time,
       me,
-      cfg: { heat: sim.cfg.heat, stroke: sim.cfg.stroke },
+      cfg: { heat: sim.cfg.heat, stroke: sim.cfg.stroke, map: sim.cfg.map || 'arena' },
+      // the ship's walls are never sent: the page builds them from the same file. Only which locked doors are shut travels.
+      shut: sim.map ? sim.map.doors.filter(d => d.locked).map(d => d.id) : [],
       crew,
       M: { alive: M.alive, pos: vec(M.pos), body: M.body ? M.body.id : 0, hp: M.hp, full: M.full },
       // a robot's list of parts only when it changed since this player last heard
@@ -248,7 +251,10 @@ export class Mirror {
     this.time = 0;
     this.t0 = 0;
     this.t1 = 0;
-    this.cfg = { heat: 1, stroke: 'auto' };
+    this.cfg = { heat: 1, stroke: 'auto', map: 'arena' };
+    this.map = null; // the ship's rooms, built here from data/rooms.json when the host says which map it plays
+    this.mapName = 'arena';
+    this.machines = new Map();
     this.M = { alive: true, pos: new V3(), body: null, hp: 1, full: 1 };
     this.me = 0;
     this.ready = false;
@@ -455,6 +461,13 @@ export class Mirror {
       };
     });
     this.cfg = head.cfg;
+    if (head.cfg.map !== this.mapName) {
+      this.mapName = head.cfg.map;
+      this.map = mapNamed(head.cfg.map);
+      this.machines = this.map ? this.map.machines : new Map();
+    }
+    if (this.map)
+      for (const d of this.map.doors) if (d.lock) this.map.setLocked(d.id, (head.shut || []).includes(d.id));
     this.me = head.me;
     this.t0 = this.ready ? this.t1 : head.t;
     this.t1 = head.t;

@@ -1,6 +1,7 @@
 // Plays one exchange and saves frames.
 // node tools/shots.mjs <name> <skill> <foe> <start distance> <json settings> <seconds after the skill starts...>
 import { run, shot, close } from './page.mjs';
+await run("__demo.sim.cfg.map = 'arena'"); // these films were made for the open arena; the page starts in the ship
 const [name = 'a', skill = 'attack', foe = 'none', near = '2.3', cfg = '{}', ...times] = process.argv.slice(2);
 try {
   const t0 =

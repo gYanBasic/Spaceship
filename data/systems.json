@@ -1,0 +1,279 @@
+{
+  "version": 1,
+  "notes": "The ship's systems for Alpha 0.1. Units: power in units (the reactor makes 100 at full), coolant as a fraction of what the reactor needs, scrap in pieces, gravity in multiples of normal gravity, times in seconds, hp in hit points. Power is handed out by the breaker strictly in order of importance: room priority first (higher goes first), then the node's own priority inside the room. The pump is wired straight to the reactor and comes first, so a weak reactor always keeps cooling itself; only a nearly dead reactor starts to starve its own pump. When the reactor runs hot it throttles down to its floor, which is just enough for the pump and the whole fabrication bay, so the shaft's gravity device goes dark first and the cargo hold's charger second. A node switched off draws no power, which frees it for others; a broken one still draws (its line stays live), so breaking a machine does not by itself feed the ones below it. Important machines are hard to break on purpose: the reactor is sealed (cannot be damaged in the alpha); the pump, breaker and gravity device have far more health and armour (hits no stronger than armour do nothing, stronger ones lose that much), and each sits under a powered shield machine that soaks every hit until its charge runs out, then recharges after a short calm. To get through, out-damage the recharge, wreck the shield machine (itself armoured), or cut its power. In the rooms they are also walled off behind locked doors and guarded. Damage is in the same units as the weapons' HARM table (src/arms.js): a sword swing 6, a thrust 11, a mallet blow 9, a laser bolt 1.7, a mine 7; the giant has 200. A continuous beam should be summed over a quarter second into one hit, or armour would stop it entirely.",
+  "tick": 0.1,
+  "down": [0, -1, 0],
+  "patch": {
+    "level": 0.5,
+    "time": 30
+  },
+  "matterWindow": 3,
+  "rooms": [
+    {
+      "id": "reactor_room",
+      "priority": 4,
+      "notes": "The reactor's own room: its pump comes before anything else."
+    },
+    {
+      "id": "fab_bay",
+      "priority": 3,
+      "notes": "The ship's heart: the station, the charger and the fabricator that brings its robots back."
+    },
+    {
+      "id": "cargo_hold",
+      "priority": 2,
+      "notes": "Haulers and their charger. Shed second."
+    },
+    {
+      "id": "shaft",
+      "priority": 1,
+      "notes": "Only the gravity device lives here. Shed first, and the shaft becomes a drop."
+    }
+  ],
+  "nodes": [
+    {
+      "id": "reactor",
+      "kind": "reactor",
+      "room": "reactor_room",
+      "hp": 200,
+      "power": 100,
+      "coolantNeed": 1,
+      "warm": 0.3,
+      "floor": 0.6,
+      "heatUp": 0.05,
+      "coolDown": 0.1,
+      "notes": "Makes power while cooled. Heat moves toward 1 minus the coolant it gets (heatUp a second when rising, coolDown when falling). Above warm it throttles its output down, reaching floor at full heat. Sealed: nothing a player does in the alpha can damage it.",
+      "sealed": true
+    },
+    {
+      "id": "pump",
+      "kind": "pump",
+      "room": "reactor_room",
+      "hp": 80,
+      "need": 10,
+      "priority": 2,
+      "notes": "Pushes coolant to the reactor. Needs power. Armoured, and covered by shield_reactor.",
+      "armor": 4
+    },
+    {
+      "id": "breaker",
+      "kind": "router",
+      "room": "reactor_room",
+      "hp": 120,
+      "capacity": 90,
+      "priority": 1,
+      "notes": "Routes power to the rooms by priority. A damaged breaker passes less, so the least important lose power first. Armoured, and covered by shield_reactor.",
+      "armor": 5
+    },
+    {
+      "id": "throttle",
+      "kind": "throttle",
+      "room": "reactor_room",
+      "hp": 80,
+      "level": 1,
+      "max": 1.5,
+      "rate": 0.25,
+      "notes": "The engine throttle sets the ship's gravity strength (down always points to the engines). The strength follows the setting at rate a second; a damaged throttle follows slower, a broken one is stuck."
+    },
+    {
+      "id": "shield_reactor",
+      "kind": "shield",
+      "room": "reactor_room",
+      "hp": 60,
+      "armor": 4,
+      "need": 10,
+      "priority": 3,
+      "covers": ["pump", "breaker"],
+      "strength": 60,
+      "regen": 8,
+      "delay": 2,
+      "fade": 1,
+      "notes": "A shield over the pump and the breaker. Soaks every hit on them until its charge (strength) runs out; recharges at regen a second after delay seconds without a hit; fades at once without power. Armoured itself."
+    },
+    {
+      "id": "fabricator",
+      "kind": "fabricator",
+      "room": "fab_bay",
+      "hp": 120,
+      "need": 20,
+      "priority": 1,
+      "buildTime": 8,
+      "cost": 5,
+      "scrap": 10,
+      "scrapMax": 30,
+      "notes": "Builds a robot every buildTime seconds at full power, taking cost scrap when it starts one. Starves without scrap.",
+      "armor": 2
+    },
+    {
+      "id": "charger_bay",
+      "kind": "charger",
+      "room": "fab_bay",
+      "hp": 60,
+      "need": 10,
+      "priority": 2,
+      "notes": "Robots recharge here. Kept alive to the end, so robots from a dark hold come up to it.",
+      "armor": 2
+    },
+    {
+      "id": "station",
+      "kind": "station",
+      "room": "fab_bay",
+      "hp": 100,
+      "need": 10,
+      "priority": 3,
+      "notes": "Where players rebuild themselves. Last to lose power.",
+      "armor": 2
+    },
+    {
+      "id": "gravity_device",
+      "kind": "gravity",
+      "room": "shaft",
+      "hp": 80,
+      "need": 15,
+      "priority": 1,
+      "side": [1, 0, 0],
+      "fade": 0.6,
+      "notes": "Turns gravity sideways inside the shaft, toward side, so the wall can be walked. Its field follows its power at fade a second; without it, gravity points down the shaft again. Armoured, and covered by shield_shaft.",
+      "armor": 4
+    },
+    {
+      "id": "shield_shaft",
+      "kind": "shield",
+      "room": "shaft",
+      "hp": 50,
+      "armor": 4,
+      "need": 5,
+      "priority": 2,
+      "covers": ["gravity_device"],
+      "strength": 40,
+      "regen": 6,
+      "delay": 2,
+      "fade": 1,
+      "notes": "A shield over the gravity device. Shed with the shaft, so a ship already in trouble leaves the device open."
+    },
+    {
+      "id": "charger_hold",
+      "kind": "charger",
+      "room": "cargo_hold",
+      "hp": 60,
+      "need": 10,
+      "priority": 1,
+      "notes": "The haulers' charger.",
+      "armor": 2
+    },
+    {
+      "id": "bypass_hold",
+      "kind": "valve",
+      "room": "cargo_hold",
+      "hp": 60,
+      "open": 0,
+      "notes": "A hand valve onto the cold loop that runs through the hold. Opened, it brings coolant to the reactor at the capacity of its line, without the pump."
+    },
+    {
+      "id": "scrap_hold",
+      "kind": "scrap",
+      "room": "cargo_hold",
+      "scrap": 40,
+      "scrapMax": 200,
+      "notes": "The scrap pile haulers take from. Cannot be damaged."
+    }
+  ],
+  "links": [
+    {
+      "from": "reactor",
+      "to": "pump",
+      "flow": "power",
+      "capacity": 10
+    },
+    {
+      "from": "reactor",
+      "to": "breaker",
+      "flow": "power",
+      "capacity": 90
+    },
+    {
+      "from": "breaker",
+      "to": "station",
+      "flow": "power",
+      "capacity": 10
+    },
+    {
+      "from": "breaker",
+      "to": "charger_bay",
+      "flow": "power",
+      "capacity": 10
+    },
+    {
+      "from": "breaker",
+      "to": "fabricator",
+      "flow": "power",
+      "capacity": 20
+    },
+    {
+      "from": "breaker",
+      "to": "charger_hold",
+      "flow": "power",
+      "capacity": 10
+    },
+    {
+      "from": "breaker",
+      "to": "gravity_device",
+      "flow": "power",
+      "capacity": 15
+    },
+    {
+      "from": "pump",
+      "to": "reactor",
+      "flow": "coolant",
+      "capacity": 1
+    },
+    {
+      "from": "bypass_hold",
+      "to": "reactor",
+      "flow": "coolant",
+      "capacity": 0.5
+    },
+    {
+      "from": "scrap_hold",
+      "to": "fabricator",
+      "flow": "matter",
+      "capacity": 2
+    },
+    {
+      "from": "throttle",
+      "to": "gravity_device",
+      "flow": "gravity",
+      "capacity": 1.5
+    },
+    {
+      "from": "breaker",
+      "to": "shield_reactor",
+      "flow": "power",
+      "capacity": 10
+    },
+    {
+      "from": "breaker",
+      "to": "shield_shaft",
+      "flow": "power",
+      "capacity": 5
+    },
+    {
+      "from": "shield_reactor",
+      "to": "pump",
+      "flow": "shield",
+      "capacity": 1
+    },
+    {
+      "from": "shield_reactor",
+      "to": "breaker",
+      "flow": "shield",
+      "capacity": 1
+    },
+    {
+      "from": "shield_shaft",
+      "to": "gravity_device",
+      "flow": "shield",
+      "capacity": 1
+    }
+  ]
+}

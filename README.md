@@ -17,6 +17,12 @@ Open `index.html` with a double-click. One fighter, one giant and a pack of smal
 | T | new monster, any time |
 | Tab / R / P | tune / reset / pause |
 
+## The ship
+
+The page opens in the ship. You start in the fabrication bay with the giant in the reactor room to the north; small robots doze in the cargo hold to the south-east and wander in through the shaft. Walls cannot be broken; shots, beams and mines stop at them. Walls between the camera and your fighter sink to low stubs so the fight stays in view. The reactor sits behind glass, the pump and breaker in a chamber behind a locked door with guards in front of it, and the gravity device in a locked cage off the shaft. Each kind of area has its own look: engineering is dark and industrial, the production bay clean and marked out, the shaft grated and bare, the cargo hold worn and dirty.
+
+The layout is plain data in `data/rooms.json` (rooms, doors, locks, machines, props, guard posts and the area styles). The old open arena is still there: `__demo.sim.cfg.map = 'arena'` then R in the page's console, or `MAP=arena node tools/host.mjs`; every check uses it by default.
+
 ## Two players
 
 Build the page (`npm run -s build`), then start the host: `node tools/host.mjs`. Each player opens http://localhost:8080 (from another PC on the network, use this PC's address instead of localhost). The host runs the fight; each page only shows it and sends its player's keys and mouse. Weapon, F, T and R work per player or for everyone; slow motion, pause and tuning are off.

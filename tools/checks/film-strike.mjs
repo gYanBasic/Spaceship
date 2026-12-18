@@ -1,4 +1,5 @@
 import { run, shot, close } from '../page.mjs';
+await run("__demo.sim.cfg.map = 'arena'"); // these films were made for the open arena; the page starts in the ship
 try {
   await run(
     `(() => { const d = __demo, s = () => d.sim; d.stop(); d.view.zoom = 15; d.go = (n, o = {}) => { for (let i = 0; i < n; i++) { const S = d.sim, p = o.tail ? S.M.tail.segs[5] : S.M.body, aim = S.spotOn(p), to = aim.clone().sub(S.F.pos).setY(0); S.steer(o.walk && to.length() > o.walk ? to.normalize() : to.set(0, 0, 0), aim, false, false, p); d.step(1 / 60); d.view.focus.copy(S.F.pos).setY(1); } }; d.setFoe('none'); d.reset(); d.go(160, { walk: 2.9 }); d.sim.use('attack'); })()`,

@@ -1,5 +1,6 @@
 // films the sticky mines: held, in flight, stuck and blinking, the blast, and what it throws
 import { run, shot, close } from '../page.mjs';
+await run("__demo.sim.cfg.map = 'arena'"); // these films were made for the open arena; the page starts in the ship
 const go = n => run(`__demo.go(${n})`),
   seq = async (name, ns) => {
     for (const [i, n] of ns.entries()) {

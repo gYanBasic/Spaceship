@@ -14,7 +14,7 @@ const PORT = +process.env.PORT || 8080,
   FULL = 1 << 20; // a player this far behind on receiving gets no new message until they catch up
 
 await ready();
-const sim = new Sim({ players: SLOTS, mobs: 6 }),
+const sim = new Sim({ players: SLOTS, mobs: 6, map: process.env.MAP || 'ship' }), // MAP=arena for the open disc
   slots = new Array(SLOTS).fill(null), // { ws, drive, intent, seen, events, sent, bytes }
   page = readFileSync('index.html', 'utf8').replace('<script', '<script>window.VC_NET = 1</script><script');
 
