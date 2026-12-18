@@ -1,0 +1,84 @@
+// The surface of each piece of the hall (src/hallview.js PLATE): a soft gradient, darker towards its underside as light
+// falls from above, and faint plating in one direction only (no grid): strips along the length of a top, bands round a
+// side, upright strips round a turned form, each strip a slightly different shade with a fine seam, fading out with
+// distance before the seams could flicker. Stretched shapes carry their plating coordinate in uv.x (in their own
+// metres, worked out when the batch is built) and their height in the unit shape in uv.y; turned forms measure the arc
+// round the axis here. Works for both the forward and the deferred pass.
+
+import bevy_pbr::render::{
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::alpha_discard,
+};
+
+@if(PREPASS_PIPELINE)
+import bevy_pbr::{
+    prepass::io::{VertexOutput, FragmentOutput},
+    deferred::functions::deferred_output,
+};
+@else
+import bevy_pbr::render::{
+    forward_io::{VertexOutput, FragmentOutput},
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+};
+
+struct Plate {
+    // 0: stretched shapes, 1: turned forms, 2: none (only the gradient off)
+    mode: u32,
+    // how strong the plating is, 0 to 1
+    strength: f32,
+    _a: f32,
+    _b: f32,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> plate: Plate;
+
+fn plating(in: VertexOutput, base: vec3<f32>) -> vec3<f32> {
+    var c = base;
+    var pg = 0.0;
+@if(VERTEX_UVS_A) {
+    if plate.mode == 1u {
+        let wp = in.world_position.xyz;
+        pg = atan2(wp.z, wp.x) * length(wp.xz) / 1.7;
+    } else {
+        pg = in.uv.x;
+        c = c * mix(0.62, 1.06, smoothstep(-0.5, 0.5, in.uv.y));
+    }
+}
+    if plate.mode == 2u {
+        return base;
+    }
+    let pf = fract(pg);
+    let pd = fwidth(pg);
+    let pfar = smoothstep(0.05, 0.3, pd);
+    let pseam = (1.0 - smoothstep(0.0, 0.035 + pd, min(pf, 1.0 - pf))) * (1.0 - pfar);
+    let ptone = fract(sin(floor(pg) * 12.9898 + 4.1) * 43758.5453);
+    let k = mix(1.0, mix(0.9, 1.07, ptone), 1.0 - pfar * 0.7) * (1.0 - 0.3 * pseam);
+    return c * mix(1.0, k, plate.strength);
+}
+
+@fragment
+fn fragment(
+    in: VertexOutput,
+    @builtin(front_facing) is_front: bool,
+) -> FragmentOutput {
+    var pbr_input = pbr_input_from_standard_material(in, is_front);
+    pbr_input.material.base_color = vec4(
+        plating(in, pbr_input.material.base_color.rgb),
+        pbr_input.material.base_color.a,
+    );
+    pbr_input.material.base_color = alpha_discard(
+        pbr_input.material.flags,
+        pbr_input.material.alpha_cutoff,
+        pbr_input.material.base_color,
+    );
+
+@if(PREPASS_PIPELINE)
+    let out = deferred_output(in, pbr_input);
+@if(!PREPASS_PIPELINE)
+    var out: FragmentOutput;
+@if(!PREPASS_PIPELINE)
+    out.color = apply_pbr_lighting(pbr_input);
+@if(!PREPASS_PIPELINE)
+    out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    return out;
+}
