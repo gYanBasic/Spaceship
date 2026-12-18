@@ -1,4 +1,4 @@
-// The great hall: a look test, not a level. A vast round hall built from cubes, after reference #49 (a giant, airy machine
+// The great hall: a look test, not a level. A vast round hall after reference #49 (a giant, airy machine
 // space with detail at every distance), at the size of a whole faction's area: the fighter only ever walks a sliver of it: a dark tower in the middle, floating platforms with buildings on top and machinery
 // hanging under them, giant rings, drones, light falling through an opening in the roof, all fading into haze. The
 // fighter walks a terrace, a bridge and a ring around the tower; everything else is scenery (drawn, never collided).
@@ -78,162 +78,208 @@ function rng(seed) {
   };
 }
 
-// The scenery. Kinds: struct (pale structure), shade (its darker parts), dark (the tower, machinery), glow (lights),
-// green (AHIMSA's side lights, kept small). Shapes: box, and three cuts of the cube for sharp forms, all on the cube's
-// grid: wedge (a cube cut corner to corner: flat bottom, a slope up to its back edge, local -z), prow (a block that
-// narrows to a point at local +x, seen from above), spike (a pyramid, point up).
-// { boxes: [{ c, h, q, kind, tone, shape }], shafts: [{ c, h, q }], drones: [...] }
+// The scenery: smooth, sweeping forms with sharp points, as in #49, not big boxes. Two kinds of piece:
+//  - boxes: one shape stretched and turned, drawn many at a time: { c, h, q, kind, tone, shape }. Shapes, each one
+//    unit across: box; cyl (a round column, its axis up); cone (a round point, up); lens (a hull seen from above, two
+//    curves meeting in a point at each end of local x, flat top and bottom); drop (a hull with one point, at +x, and a
+//    round stern); keel (a lens that narrows downwards to a thin edge); prow (a block narrowing to an edge at +x).
+//  - lathes: a cross-section turned round an upright axis, for everything round: the wall and roof, the tower, rings,
+//    rails. { pts: [[radius, height]...], kind, c, q, s, arc: [start, length] or null }. Angles in arc as src/hallview.js
+//    gives them to three.js (lathe angle = PI/2 - the polar angle used here).
+// Kinds: struct (pale structure), shade (its darker parts), dark (near-black masses), hull (their lighter decks), deck
+// (platform tops, khaki), walk (walkways), blade (polished metal), glass, glow (lights), green (AHIMSA's side lights).
+// { boxes, lathes, shafts, drones, eye }
 export function hallScene(seed = 49, H = HALL) {
   const r = rng(seed),
     R = (a, b) => a + (b - a) * r(),
     boxes = [],
-    box = (c, h, kind, yaw = 0, tilt = 0, tone = 1, shape = 'box') =>
+    lathes = [],
+    put = (shape, c, h, kind, yaw = 0, tilt = 0, tone = 1) =>
       boxes.push({ c, h, q: turn(yaw, tilt), kind, tone, shape }),
-    cut = (shape, c, h, kind, yaw = 0, tilt = 0, tone = 1) => box(c, h, kind, yaw, tilt, tone, shape),
     polar = (rad, a, y) => [Math.cos(a) * rad, y, Math.sin(a) * rad],
-    tall = H.roof - H.floor;
+    // a thin round rod from one point to another
+    rod = (p0, p1, rad, kind, tone = 1) => {
+      const d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]],
+        len = Math.hypot(...d),
+        [x, y, z] = d.map(v => v / len),
+        q = [z, 0, -x, 1 + y],
+        n = Math.hypot(...q);
+      boxes.push({
+        c: p0.map((v, i) => v + d[i] / 2),
+        h: [rad, len / 2, rad],
+        q: n < 1e-6 ? [1, 0, 0, 0] : q.map(v => v / n),
+        kind,
+        tone,
+        shape: 'cyl',
+      });
+    },
+    lathe = (pts, kind, o = {}) =>
+      lathes.push({ pts, kind, c: o.c || [0, 0, 0], q: o.q || [0, 0, 0, 1], s: o.s || [1, 1, 1], arc: o.arc || null }),
+    // the lathe arc covering polar angles a - w/2 to a + w/2
+    arc = (a, w) => [Math.PI / 2 - a - w / 2, w],
+    // a closed cross-section: a rectangle whose corners are slightly bevelled, so its edges catch the light while its
+    // faces stay flat; counter-clockwise, so the turned faces look outwards
+    rect = (r0, r1, y0, y1, c = 0.1) => {
+      const P = [
+          [r0, y0],
+          [r1, y0],
+          [r1, y1],
+          [r0, y1],
+        ],
+        out = [];
+      c = Math.min(c, (r1 - r0) / 5, (y1 - y0) / 5);
+      for (let i = 0; i < 4; i++) {
+        const p = P[i],
+          a = P[(i + 3) % 4],
+          b = P[(i + 1) % 4],
+          ln = Math.hypot(p[0] - a[0], p[1] - a[1]),
+          lo = Math.hypot(b[0] - p[0], b[1] - p[1]),
+          di = [(p[0] - a[0]) / ln, (p[1] - a[1]) / ln],
+          dout = [(b[0] - p[0]) / lo, (b[1] - p[1]) / lo];
+        for (const k of [-2, -1]) out.push([p[0] + di[0] * k * c, p[1] + di[1] * k * c]);
+        for (const k of [1, 2]) out.push([p[0] + dout[0] * k * c, p[1] + dout[1] * k * c]);
+      }
+      out.push(out[0]);
+      return out;
+    },
+    // points along a quadratic curve
+    curve = (p0, k, p1, n = 12) => {
+      const out = [];
+      for (let i = 0; i <= n; i++) {
+        const t = i / n,
+          u = 1 - t;
+        out.push([u * u * p0[0] + 2 * u * t * k[0] + t * t * p1[0], u * u * p0[1] + 2 * u * t * k[1] + t * t * p1[1]]);
+      }
+      return out;
+    },
+    // a profile moved by d towards the inside of the hall (towards the axis on the wall, downwards under the roof)
+    inset = (pts, d) =>
+      pts.map((p, i) => {
+        const a = pts[Math.max(0, i - 1)],
+          b = pts[Math.min(pts.length - 1, i + 1)],
+          tr = b[0] - a[0],
+          ty = b[1] - a[1],
+          l = Math.hypot(tr, ty) || 1;
+        return [p[0] - (ty / l) * d, p[1] + (tr / l) * d];
+      });
 
-  // the hall's wall: tall panels, ribs, ledges round it, light slots, small machinery along the ledges
-  const wn = 160,
-    ledges = [-140, -100, -60, -20, 20, 60, 100, 135];
-  for (let k = 0; k < wn; k++) {
-    const a = ((k + 0.5) * 2 * Math.PI) / wn,
-      yaw = -a - Math.PI / 2,
-      wide = ((2 * Math.PI) / wn) * H.R + 0.05,
-      rib = k % 6 === 0,
-      d = rib ? -3 : R(0, 1.6);
-    box(
-      polar(H.R + 2 + d, a, (H.floor + H.roof) / 2),
-      [wide / 2, tall / 2, 2],
-      rib ? 'shade' : 'struct',
-      yaw,
-      0,
-      R(0.85, 1.05),
-    );
-    if (rib) cut('prow', polar(H.R - 3.5, a, (H.floor + H.roof) / 2), [3.5, tall / 2, 1.1], 'dark', Math.PI - a);
-    for (const y of ledges) {
-      box(polar(H.R - 1, a, y), [wide / 2, 0.6, 1.4], 'shade', yaw, 0, 0.9);
-      for (let i = 0; i < 3; i++)
-        if (r() < 0.7) {
-          const s = R(0.3, 1.1);
-          box(
-            polar(H.R - 1.6 - R(0, 1), a + R(-0.03, 0.03), y + 0.6 + s),
-            [s * R(0.6, 1.4), s, s],
-            r() < 0.5 ? 'dark' : 'shade',
-            yaw,
-          );
-        }
-    }
-    if (!rib && r() < 0.55) {
-      const y = R(H.floor + 10, H.roof - 15),
-        h = R(3, 12);
-      box(polar(H.R + d - 0.1, a, y), [0.25, h, 0.15], 'glow', yaw, 0, R(0.7, 1.2));
-    }
-  }
-  // the roof: a ring with a wide opening over the tower, beams under it
+  // the hall's wall and roof: one smooth sweep, curving in at the foot into the haze, rising straight, then curving
+  // over into the roof up to the opening above the tower
   const open = 60,
-    rm = (H.R + open) / 2,
-    rw = (H.R - open) / 2 + 2;
-  for (let k = 0; k < 96; k++) {
-    const a = ((k + 0.5) * 2 * Math.PI) / 96;
-    box(polar(rm, a, H.roof + 2), [(((2 * Math.PI) / 96) * H.R) / 2 + 0.1, 2, rw], 'shade', -a - Math.PI / 2, 0, 0.8);
-  }
-  for (let k = 0; k < 32; k++) {
-    const a = (k * 2 * Math.PI) / 32;
-    box(polar(rm, a, H.roof - 1.5), [rw, 1.2, 0.7], 'dark', -a);
-  }
-
-  // the tower: dark, ribbed, with belts of light and two broad collars
-  for (let k = 0; k < 24; k++) {
-    const a = ((k + 0.5) * 2 * Math.PI) / 24;
-    box(
-      polar(H.tower, a, (H.floor + H.roof) / 2),
-      [(Math.PI * H.tower) / 24 + 0.05, tall / 2, 0.8],
-      'dark',
-      -a - Math.PI / 2,
-      0,
-      R(0.9, 1.1),
-    );
-    if (k % 2 === 0)
-      box(polar(H.tower + 1, a, (H.floor + H.roof) / 2), [0.35, tall / 2, 0.8], 'dark', -a - Math.PI / 2, 0, 1.3);
-  }
-  for (const y of [-120, -70, -30, 9, 50, 100]) {
-    for (let k = 0; k < 120; k++) {
-      const a = (k * 2 * Math.PI) / 120;
-      box(polar(H.tower + 1.4, a, y), [0.45, 0.35, 0.2], 'glow', -a - Math.PI / 2);
+    wall = [
+      ...curve([H.R - 70, H.floor - 10], [H.R, H.floor - 10], [H.R, H.floor + 70], 16),
+      ...curve([H.R, 90], [H.R, H.roof + 14], [H.R - 80, H.roof + 14], 18),
+      [open + 4, H.roof + 14],
+      [open, H.roof + 10],
+    ];
+  lathe(wall, 'struct');
+  // great ribs following the sweep, round beams that run up the wall and across the roof to the opening, each with a
+  // thin polished line beside it; ledges round the wall between them, each with a line of light under it
+  const rib = inset(wall, 2.4),
+    line = inset(wall, 4.2);
+  for (let k = 0; k < 28; k++) {
+    const a = (k * 2 * Math.PI) / 28;
+    for (let i = 4; i < rib.length - 3; i++) {
+      rod(polar(rib[i][0], a, rib[i][1]), polar(rib[i + 1][0], a, rib[i + 1][1]), 1.1, 'dark', R(0.9, 1.1));
+      rod(polar(line[i][0], a, line[i][1]), polar(line[i + 1][0], a, line[i + 1][1]), 0.16, 'blade');
     }
   }
+  for (const y of [-120, -70, -25, 20, 65]) {
+    lathe(rect(H.R - 3.5, H.R + 0.5, y - 0.8, y, 0.25), 'shade');
+    lathe(rect(H.R - 3.55, H.R - 3.4, y - 1.05, y - 0.9, 0.02), 'glow');
+  }
+  // short slots of light in the wall, in rows just above the ledges
+  for (let k = 0; k < 70; k++) {
+    const a = R(0, 2 * Math.PI),
+      y = [-120, -70, -25, 20, 65][k % 5] + R(1.5, 4);
+    put('box', polar(H.R - 0.1, a, y), [R(0.8, 3), 0.12, 0.15], 'glow', -a - Math.PI / 2, 0, R(0.6, 1.1));
+  }
+
+  // the tower: one dark turned form, broad at the foot, two collars that taper long and sharp underneath, polished
+  // ribs, belts of light; it rises on through the roof's opening
+  const tw = H.tower + 0.6,
+    collar = (y, ro) => [
+      [tw, y - 18],
+      [tw + 1.2, y - 12],
+      [ro - 4, y - 3],
+      [ro - 0.6, y - 1.3],
+      [ro, y - 0.6],
+      [ro, y + 0.8],
+      [ro - 1, y + 1.6],
+      [tw + 3, y + 2.6],
+      [tw, y + 4.5],
+    ],
+    tower = [
+      ...curve([34, H.floor - 10], [tw, H.floor - 10], [tw, -120], 10),
+      ...collar(-60, 34),
+      ...collar(72, 30),
+      ...curve([tw, 140], [tw, 175], [tw - 5, 190], 6),
+      [tw - 5, 260],
+    ];
+  lathe(tower, 'dark');
+  for (let k = 0; k < 16; k++) {
+    const a = ((k + 0.5) * 2 * Math.PI) / 16;
+    for (const [y0, y1] of [
+      [-115, -80],
+      [-55, 52],
+      [78, 140],
+    ])
+      rod(polar(tw + 0.45, a, y0), polar(tw + 0.45, a, y1), 0.32, 'blade');
+  }
+  for (const y of [-100, -30, 9, 40, 110]) lathe(rect(tw - 0.1, tw + 0.22, y - 0.25, y + 0.25, 0.03), 'glow');
   for (const [y, ro] of [
     [-60, 34],
-    [70, 30],
-  ]) {
-    for (let k = 0; k < 40; k++) {
-      const a = ((k + 0.5) * 2 * Math.PI) / 40,
-        mid = (H.tower + ro) / 2;
-      box(
-        polar(mid, a, y),
-        [(((2 * Math.PI) / 40) * ro) / 2 + 0.05, 1.2, (ro - H.tower) / 2],
-        'shade',
-        -a - Math.PI / 2,
-      );
-      cut(
-        'wedge',
-        polar(mid, a, y - 6.2),
-        [(((2 * Math.PI) / 40) * ro) / 2 + 0.05, 5, (ro - H.tower) / 2],
-        'dark',
-        -a + Math.PI / 2,
-        Math.PI,
-      ); // the collar's underside tapers back into the tower
-      if (k % 2) box(polar(ro + 0.1, a, y), [0.5, 0.25, 0.1], 'glow', -a - Math.PI / 2);
-    }
-  }
-
-  // great blades standing out from the tower, thin and polished
+    [72, 30],
+  ])
+    lathe(rect(ro - 0.05, ro + 0.05, y - 0.15, y + 0.15, 0.01), 'glow');
+  // great blades standing out from the tower, thin, polished and sharp
   for (let k = 0; k < 7; k++) {
     const a = R(0, 2 * Math.PI),
       len = R(10, 26),
       hgt = R(18, 60);
-    cut('prow', polar(H.tower + len / 2, a, R(-120, 90)), [len / 2, hgt / 2, 0.14], 'blade', -a);
+    put('prow', polar(tw + len / 2, a, R(-120, 100)), [len / 2, hgt / 2, 0.14], 'blade', -a);
   }
-  // great curved panes of glass round the tower, nearly clear, catching the light
+
+  // great curved panes of glass round the tower, nearly clear, with thin polished mullions and frames
   for (const [rad, a0, span, y0, y1] of [
     [46, R(0, 6.3), 1.9, -20, 60],
     [92, R(0, 6.3), 1.2, -70, 40],
     [140, R(0, 6.3), 0.8, 10, 110],
   ]) {
-    const n = Math.ceil((span * rad) / 6);
-    for (let k = 0; k < n; k++) {
-      const a = a0 + (k + 0.5) * (span / n);
-      box(
-        polar(rad, a, (y0 + y1) / 2),
-        [((span / n) * rad) / 2 + 0.02, (y1 - y0) / 2, 0.06],
-        'glass',
-        -a - Math.PI / 2,
-      );
-      if (k % 3 === 0) box(polar(rad + 0.1, a, (y0 + y1) / 2), [0.08, (y1 - y0) / 2, 0.1], 'blade', -a - Math.PI / 2);
+    lathe(
+      [
+        [rad, y0],
+        [rad, y1],
+      ],
+      'glass',
+      { arc: arc(a0 + span / 2, span) },
+    );
+    for (const y of [y0, y1])
+      lathe(rect(rad - 0.3, rad + 0.3, y - 0.3, y + 0.3, 0.05), 'dark', { arc: arc(a0 + span / 2, span) });
+    const n = Math.ceil((span * rad) / 9);
+    for (let k = 0; k <= n; k++) {
+      const a = a0 + (k * span) / n;
+      rod(polar(rad + 0.05, a, y0), polar(rad + 0.05, a, y1), 0.09, 'blade');
     }
-    for (const yy of [y0, y1])
-      for (let k = 0; k < n; k++) {
-        const a = a0 + (k + 0.5) * (span / n);
-        box(polar(rad, a, yy), [((span / n) * rad) / 2 + 0.05, 0.25, 0.3], 'dark', -a - Math.PI / 2);
-      }
   }
 
-  // giant rings round the tower, slightly tilted, studded with lights
-  for (const [rad, y, tilt, n] of [
-    [55, 1.5, 0, 200],
-    [110, -30, 0.05, 320],
-    [175, 40, -0.04, 440],
+  // giant rings round the tower, slightly tilted, with a line of light round the inside; and one broad flat band,
+  // oval, the sweeping ring in front of the tower in #49
+  for (const [rad, y, tilt] of [
+    [55, 9, 0],
+    [110, -30, 0.05],
+    [175, 40, -0.04],
   ]) {
-    for (let k = 0; k < n; k++) {
-      const a = ((k + 0.5) * 2 * Math.PI) / n,
-        yy = y + Math.sin(a) * tilt * rad;
-      box(polar(rad, a, yy), [(((2 * Math.PI) / n) * rad) / 2 + 0.03, 0.35, 0.6], 'shade', -a - Math.PI / 2, 0, 0.95);
-      if (k % 6 === 0) box(polar(rad, a, yy - 0.4), [0.2, 0.1, 0.2], 'glow', -a);
-    }
+    const q = turn(R(0, 6), tilt),
+      c = [0, y, 0];
+    lathe(rect(rad, rad + 1.4, -0.4, 0.4, 0.12), 'shade', { c, q });
+    lathe(rect(rad - 0.04, rad, -0.06, 0.06, 0.01), 'glow', { c, q });
   }
+  lathe(rect(72, 78, -0.2, 0.2, 0.08), 'dark', { c: [0, -9, 0], q: turn(0.4, 0.05), s: [1.3, 1, 1] });
+  lathe(rect(71.95, 72, -0.05, 0.05, 0.01), 'glow', { c: [0, -9, 0], q: turn(0.4, 0.05), s: [1.3, 1, 1] });
 
-  // floating platforms: a slab, buildings on top, machinery hung under it, a strip of light along an edge
+  // floating platforms: smooth hulls with pointed ends, some several decks deep with lines of light between the
+  // decks; khaki tops, sleek buildings, a keel narrowing to an edge underneath, polished plates like fins
   const [tx, tz] = [DIR[0] * H.terrace, DIR[1] * H.terrace],
     cam = camAt(tx, tz),
     walk = (x, z, y) => {
@@ -250,197 +296,193 @@ export function hallScene(seed = 49, H = HALL) {
   for (let tries = 0; placed < 100 && tries < 4000; tries++) {
     // the first 30 make a district below the bridge, where the game camera looks down; the rest fill the hall
     const low = placed < 30,
-      rad = low ? R(40, H.terrace + 10) : R(H.tower + 20, H.R - 15),
+      rad = low ? R(40, H.terrace + 10) : R(H.tower + 24, H.R - 15),
       a = low ? AT + R(-0.5, 0.5) : R(0, 2 * Math.PI),
       y = low ? R(-60, -12) : R(-150, 80),
       [x, , z] = polar(rad, a, y),
-      w = R(8, 40),
-      d = R(8, 30);
-    if (!walk(x, z, y) || rad + Math.max(w, d) / 2 > H.R - 4) continue;
+      w = R(12, 52),
+      d = w * R(0.3, 0.6);
+    if (!walk(x, z, y) || rad + w / 2 > H.R - 6) continue;
     placed++;
     const yaw = R(0, Math.PI),
       th = R(1.2, 2.6),
       c = Math.cos(yaw),
       s = Math.sin(yaw),
-      at = (u, v, h) => [x + u * c + v * s, h, z - u * s + v * c];
-    // about half the big platforms are dark hulls, the near-black masses of #49; the rest are grey. Their decks are
-    // khaki, the one warm tint in the haze
-    const hull = w > 18 && r() < 0.55,
+      at = (u, v, h) => [x + u * c + v * s, h, z - u * s + v * c],
+      shape = r() < 0.65 ? 'lens' : 'drop',
+      // about half the big platforms are dark hulls, the near-black masses of #49; the rest are grey
+      hull = w > 24 && r() < 0.55,
       mk = hull ? 'dark' : 'struct',
       sk = hull ? 'hull' : 'shade';
-    box([x, y, z], [w / 2, th / 2, d / 2], mk, yaw, 0, R(0.85, 1.05));
-    box(at(0, 0, y + th / 2 + 0.15), [w / 2 - 0.4, 0.15, d / 2 - 0.4], 'deck', yaw, 0, R(0.85, 1.05));
-    box(at(0, d / 2 - 0.1, y + th / 2 - 0.3), [w / 2 - 0.8, 0.1, 0.1], r() < 0.18 ? 'green' : 'glow', yaw);
-    // a row of small lights along each long edge of a deck
-    const dots = (yy, hw, hd) => {
-      for (const side of [-1, 1])
-        for (let u = -hw + 0.8; u < hw; u += 1.7)
-          box(at(u, side * (hd + 0.03), yy), [0.11, 0.07, 0.04], 'glow', yaw, 0, 0.75);
-    };
-    const ends = r() < 0.6 ? [1, -1] : r() < 0.5 ? [1] : [],
-      lens = ends.map(() => R(4, Math.min(16, w * 0.6)));
-    ends.forEach((end, i) => {
-      const len = lens[i],
-        e = end > 0 ? 0 : Math.PI;
-      cut('prow', at(end * (w / 2 + len / 2), 0, y), [len / 2, th / 2, d / 2], mk, yaw + e, 0, R(0.85, 1.05));
-    });
-    dots(y + th / 2 - 0.35, w / 2, d / 2);
-    // big platforms are several decks, like floors of a building: a dark recessed band between each, lights along
-    // every deck edge and in the bands, and each deck's bow a little shorter, so the bow steps down to a point
+    put(shape, [x, y, z], [w / 2, th / 2, d / 2], mk, yaw, 0, R(0.85, 1.05));
+    put(shape, [x, y + th / 2 + 0.12, z], [w / 2 - 0.6, 0.12, d / 2 - 0.6], 'deck', yaw, 0, R(0.85, 1.05));
+    if (r() < 0.7)
+      put(
+        shape,
+        [x, y + th / 2 - 0.4, z],
+        [w / 2 + 0.05, 0.05, d / 2 + 0.05],
+        r() < 0.15 ? 'green' : 'glow',
+        yaw,
+        0,
+        0.7,
+      );
+    // a long needle reaching out from the bow
+    if (r() < 0.45) {
+      const len = R(6, w * 0.5);
+      put('lens', at(w / 2 + len / 2 - 2, 0, y - 0.1), [len / 2 + 2, 0.18, 0.7], 'blade', yaw);
+    }
+    // decks below the first, each a little smaller, with a dark recess and a line of light between them
     let bot = y - th / 2;
-    const decks = w > 16 ? Math.floor(R(1, 4.99)) : 0;
+    const decks = w > 22 ? Math.floor(R(1, 4.99)) : 0;
     for (let k = 1; k <= decks; k++) {
-      const gap = R(1.2, 2.4),
+      const gap = R(1.2, 2.2),
         dt = R(1.4, 2.6),
-        shrink = 1 - k * R(0.04, 0.1),
+        shrink = 1 - k * R(0.04, 0.09),
         hw = (w / 2) * shrink,
         hd = (d / 2) * shrink;
-      box(at(0, 0, bot - gap / 2), [hw - 1.2, gap / 2, hd - 1.2], 'dark', yaw, 0, R(0.8, 1.1));
-      for (let l = 0; l < hw * 1.2; l++)
-        if (r() < 0.5)
-          box(
-            at(R(-hw + 2, hw - 2), (r() < 0.5 ? -1 : 1) * (hd - 1.15), bot - gap / 2),
-            [R(0.2, 0.9), 0.12, 0.04],
-            'glow',
-            yaw,
-            0,
-            R(0.5, 0.9),
-          );
+      put(shape, at(0, 0, bot - gap / 2), [hw - 1.2, gap / 2, hd - 0.8], 'dark', yaw, 0, R(0.8, 1.1));
+      put(shape, at(0, 0, bot - gap / 2), [hw - 1.15, 0.07, hd - 0.75], 'glow', yaw, 0, R(0.5, 0.9));
       bot -= gap;
-      box(at(0, 0, bot - dt / 2), [hw, dt / 2, hd], k % 2 ? sk : mk, yaw, 0, R(0.85, 1.05));
-      ends.forEach((end, i) => {
-        const len = lens[i] * (1 - k * 0.22);
-        if (len > 1.5)
-          cut(
-            'prow',
-            at(end * (hw + len / 2), 0, bot - dt / 2),
-            [len / 2, dt / 2, hd],
-            k % 2 ? sk : mk,
-            yaw + (end > 0 ? 0 : Math.PI),
-            0,
-            R(0.85, 1.05),
-          );
-      });
-      dots(bot - 0.3, hw, hd);
+      put(shape, at(0, 0, bot - dt / 2), [hw, dt / 2, hd], k % 2 ? sk : mk, yaw, 0, R(0.85, 1.05));
       bot -= dt;
     }
-    // thin sharp plates of polished metal sliding out past a long edge, knife-edged
-    for (let b = 0; b < (r() < 0.7 ? Math.floor(R(1, 3.99)) : 0); b++) {
+    // thin polished plates sliding out past a long side, like fins
+    for (let b = 0; b < (r() < 0.6 ? Math.floor(R(1, 3.99)) : 0); b++) {
       const side = r() < 0.5 ? -1 : 1,
-        reach = R(2.5, 9),
-        span = R(4, w * 0.8),
-        hy = R(bot + 0.5, y + th / 2 - 0.3);
-      cut(
-        'prow',
-        at(R(-w / 2 + span / 2, w / 2 - span / 2), side * (d / 2 + reach / 2 - 0.5), hy),
-        [reach / 2, 0.07, span / 2],
+        reach = R(3, 10),
+        span = R(8, w * 0.8);
+      put(
+        'lens',
+        at(R(-w / 4, w / 4), side * (d / 2 + reach / 2 - 2), R(bot + 0.5, y + th / 2 - 0.3)),
+        [span / 2, 0.07, reach / 2 + 2],
         'blade',
-        yaw - side * (Math.PI / 2),
-      );
-    }
-    // under it all: a keel narrowing to a point, shrinking tiers, pipes and loose machinery
-    let uw = w * 0.8,
-      ud = d * 0.8,
-      uy = bot;
-    const keel = R(3, 12);
-    cut('spike', at(0, 0, bot - keel / 2), [w * 0.42, keel / 2, d * 0.38], 'dark', yaw, Math.PI, R(0.8, 1.1));
-    for (let t = 0; t < 2 && uw > 2; t++) {
-      const hh = R(0.8, 2.2);
-      box(at(R(-1, 1), R(-1, 1), uy - hh / 2), [uw / 2, hh / 2, ud / 2], 'dark', yaw, 0, R(0.8, 1.2));
-      uy -= hh;
-      uw *= R(0.5, 0.8);
-      ud *= R(0.5, 0.8);
-    }
-    for (let p = 0; p < 4; p++) {
-      const len = R(2, 12);
-      box(at(R(-w / 3, w / 3), R(-d / 3, d / 3), bot - len / 2), [0.15, len / 2, 0.15], 'dark', yaw);
-    }
-    for (let p = 0; p < 14; p++) {
-      const sz = R(0.25, 0.8);
-      box(
-        at(R(-w / 2.4, w / 2.4), R(-d / 2.4, d / 2.4), bot - sz),
-        [sz, sz, sz * R(0.6, 1.5)],
-        r() < 0.5 ? 'dark' : 'shade',
         yaw,
       );
     }
-    // on top: a few blocks of buildings with lit slots
-    const nb = Math.floor(R(1, 5));
+    // underneath: a keel narrowing to an edge, round pods along it, a few pipes hanging into the haze
+    const keel = R(1.5, 5);
+    put('keel', at(0, 0, bot - keel / 2), [w * 0.46, keel / 2, d * 0.42], 'dark', yaw, 0, R(0.8, 1.1));
+    for (let p = 0; p < (w > 20 ? 2 : 0); p++) {
+      const len = R(5, w * 0.4);
+      put(
+        'cyl',
+        at(R(-w / 5, w / 5), (p ? -1 : 1) * d * 0.18, bot - 0.9),
+        [0.9, len / 2, 0.9],
+        'shade',
+        yaw,
+        Math.PI / 2,
+      );
+    }
+    for (let p = 0; p < 3; p++) {
+      const len = R(3, 16),
+        [px, , pz] = at(R(-w / 4, w / 4), R(-d / 5, d / 5), 0);
+      rod([px, bot - 1, pz], [px, bot - 1 - len, pz], 0.14, 'dark');
+    }
+    // on top: a few sleek buildings, round or pointed, with lines of light wrapped round them
+    const nb = Math.floor(R(0, 4));
     for (let b = 0; b < nb; b++) {
-      const bw = R(1.5, Math.min(6, w / 2.5)),
-        bd = R(1.5, Math.min(6, d / 2.5)),
-        bh = R(1.5, 9),
-        u = R(-w / 2 + bw, w / 2 - bw),
-        v = R(-d / 2 + bd, d / 2 - bd),
-        base = y + th / 2 + 0.3;
-      box(at(u, v, base + bh / 2), [bw / 2, bh / 2, bd / 2], r() < 0.3 ? 'shade' : 'struct', yaw, 0, R(0.9, 1.1));
-      if (r() < 0.45)
-        cut('wedge', at(u, v, base + bh + 0.9), [bw / 2, 0.9, bd / 2], 'shade', yaw + (r() < 0.5 ? 0 : Math.PI));
-      else box(at(u, v, base + bh + 0.2), [bw / 2 - 0.2, 0.2, bd / 2 - 0.2], 'shade', yaw);
-      for (let l = 0; l < 6; l++)
-        if (r() < 0.7)
-          box(
-            at(u + R(-bw / 3, bw / 3), v + bd / 2 + 0.02, base + R(0.6, bh - 0.4)),
-            [R(0.2, 0.6), 0.08, 0.04],
-            'glow',
-            yaw,
-          );
+      const bw = R(2, Math.min(9, w / 3)),
+        bd = R(1.5, Math.min(5, d / 2.5)),
+        bh = R(2, 12),
+        u = R(-w / 4, w / 4),
+        v = R(-d / 6, d / 6),
+        base = y + th / 2 + 0.25,
+        bs = r() < 0.4 ? 'cyl' : r() < 0.5 ? 'drop' : 'lens';
+      put(bs, at(u, v, base + bh / 2), [bw / 2, bh / 2, bd / 2], r() < 0.3 ? 'shade' : 'struct', yaw, 0, R(0.9, 1.1));
+      for (let l = 0; l < Math.floor(R(1, 4)); l++)
+        put(bs, at(u, v, base + R(0.8, bh - 0.4)), [bw / 2 + 0.03, 0.05, bd / 2 + 0.03], 'glow', yaw, 0, R(0.5, 0.9));
+      if (bs !== 'cyl') put('keel', at(u, v, base + bh + 0.8), [bw / 2, 0.8, bd / 2], 'shade', yaw, Math.PI);
     }
     // now and then a slender spire with a small ring of light
     if (r() < 0.35) {
       const ph = R(8, 24),
-        u = R(-w / 3, w / 3),
-        v = R(-d / 3, d / 3),
-        [px, , pz] = at(u, v, 0),
+        [px, , pz] = at(R(-w / 4, w / 4), 0, 0),
         top = y + th / 2 + ph;
-      box([px, y + th / 2 + ph / 2, pz], [0.3, ph / 2, 0.3], 'shade', 0);
-      cut('spike', [px, top + 3, pz], [0.32, 3, 0.32], 'shade');
-      for (let k = 0; k < 20; k++) {
-        const aa = (k * 2 * Math.PI) / 20;
-        box(
-          [px + Math.cos(aa) * 2.2, top - 1.5, pz + Math.sin(aa) * 2.2],
-          [0.35, 0.06, 0.12],
-          k % 5 ? 'shade' : 'glow',
-          -aa - Math.PI / 2,
-        );
-      }
+      put('cyl', [px, y + th / 2 + ph / 2, pz], [0.3, ph / 2, 0.3], 'shade');
+      put('cone', [px, top + 3, pz], [0.3, 3, 0.3], 'blade');
+      lathe(rect(2.1, 2.35, -0.05, 0.05, 0.01), 'glow', { c: [px, top - 1.5, pz] });
     }
   }
 
-  // the walkways, dressed: tiles with dark seams between them, a dark lip round each edge with a strip of light,
-  // posts with small lights, and trusses under the bridge (none of it collides; the solids come from hallSolids)
-  for (const s of hallSolids(H)) {
-    if (!['terrace', 'bridge', 'balcony', 'walk'].includes(s.kind)) continue;
-    const [hx, hy, hz] = s.h,
-      top = s.c[1] + hy,
-      yaw = 2 * Math.atan2(s.q[1], s.q[3]),
+  // the walkways: smooth decks with lines of light along their edges and thin round railings (none of it collides;
+  // the solids come from hallSolids). The ring round the tower is one turned piece.
+  const [r0, r1] = H.ring;
+  lathe(rect(r0, r1, -0.8, 0, 0.06), 'walk');
+  lathe(rect(r0 - 0.4, r1 + 0.4, -2.2, -0.8, 0.2), 'dark');
+  for (const rr of [r0 + 0.5, r1 - 0.5]) lathe(rect(rr - 0.05, rr + 0.05, -0.01, 0.01, 0.01), 'glow', {});
+  // its railings: a top rail and a lower one, posts, and panes of glass; the outer one opens where the bridge meets it
+  const gap = 2.6 / r1,
+    rails = (rr, open) => {
+      const o = open ? { arc: arc(AT + Math.PI, 2 * Math.PI - 2 * gap) } : {};
+      lathe(rect(rr - 0.05, rr + 0.05, 1.05, 1.15, 0.02), 'blade', o);
+      lathe(rect(rr - 0.03, rr + 0.03, 0.5, 0.56, 0.01), 'dark', o);
+      lathe(
+        [
+          [rr, 0.05],
+          [rr, 1.0],
+        ],
+        'glass',
+        o,
+      );
+      const n = Math.round((2 * Math.PI * rr) / 4);
+      for (let k = 0; k < n; k++) {
+        const a = AT + gap + ((k + 0.5) * (2 * Math.PI - (open ? 2 * gap : 0))) / n;
+        rod(polar(rr, a, 0), polar(rr, a, 1.1), 0.05, 'dark');
+      }
+    };
+  rails(r0 + 0.3, false);
+  rails(r1 - 0.3, true);
+
+  for (const sol of hallSolids(H)) {
+    if (!['terrace', 'bridge', 'balcony'].includes(sol.kind)) continue;
+    const [hx, , hz] = sol.h,
+      top = sol.c[1] + sol.h[1],
+      yaw = 2 * Math.atan2(sol.q[1], sol.q[3]),
       c = Math.cos(yaw),
       sn = Math.sin(yaw),
-      at = (u, v, h) => [s.c[0] + u * c + v * sn, h, s.c[2] - u * sn + v * c],
-      tile = s.kind === 'walk' ? Math.min(hx, 2.2) : 2.2;
-    for (let u = -hx + tile / 2; u < hx; u += tile)
-      for (let v = -hz + tile / 2; v < hz; v += tile) {
-        const tu = Math.min(tile, hx - u + tile / 2) / 2 - 0.035,
-          tv = Math.min(tile, hz - v + tile / 2) / 2 - 0.035;
-        if (tu > 0.1 && tv > 0.1) box(at(u, v, top + 0.02), [tu, 0.03, tv], 'tile', yaw, 0, R(0.92, 1.06));
-      }
-    if (s.kind === 'walk') continue;
+      at = (u, v, h) => [sol.c[0] + u * c + v * sn, h, sol.c[2] - u * sn + v * c];
+    // a line of light round the edge, a keel underneath
     for (const side of [-1, 1]) {
-      box(at(0, side * (hz - 0.15), top + 0.12), [hx, 0.12, 0.15], 'dark', yaw);
-      box(at(0, side * (hz - 0.32), top + 0.06), [hx - 0.2, 0.03, 0.04], 'glow', yaw, 0, 0.8);
-      for (let u = -hx + 1.5; u < hx; u += 6) {
-        box(at(u, side * (hz - 0.2), top + 0.6), [0.09, 0.6, 0.09], 'dark', yaw);
-        box(at(u, side * (hz - 0.2), top + 1.22), [0.1, 0.03, 0.1], 'glow', yaw, 0, 0.9);
-      }
+      put('box', at(0, side * (hz + 0.02), top - 0.2), [hx, 0.05, 0.03], 'glow', yaw, 0, 0.8);
+      if (sol.kind !== 'bridge')
+        put('box', at(side * (hx + 0.02), 0, top - 0.2), [0.03, 0.05, hz], 'glow', yaw, 0, 0.8);
     }
-    if (s.kind === 'terrace')
-      for (const side of [-1, 1]) box(at(side * (hx - 0.15), 0, top + 0.12), [0.15, 0.12, hz], 'dark', yaw);
-    if (s.kind === 'bridge' || s.kind === 'terrace')
-      for (let u = -hx + 4; u < hx; u += 8) {
-        const drop = s.kind === 'terrace' ? 14 : 5 + 3 * Math.sin(u);
-        box(at(u, 0, top - 0.8 - drop / 2), [0.5, drop / 2, hz * 0.7], 'dark', yaw);
-        box(at(u, 0, top - 1.2), [0.5, 0.4, hz + 0.3], 'shade', yaw);
+    const kd = sol.kind === 'terrace' ? 9 : sol.kind === 'bridge' ? 3 : 4;
+    put(
+      'keel',
+      at(0, 0, top - 2 * sol.h[1] - kd / 2),
+      [hx + (sol.kind === 'terrace' ? 4 : 2), kd / 2, hz + 0.6],
+      'dark',
+      yaw,
+    );
+    if (sol.kind === 'terrace') put('cyl', at(0, 0, top - 60), [2.5, 50, 2.5], 'dark');
+    // railings: along both sides of the bridge (with an opening where you step down to the balcony), round the
+    // terrace except where the bridge arrives
+    const rail = (u0, u1, v, across = false) => {
+      const p = (u, h) => (across ? at(v, u, h) : at(u, v, h));
+      rod(p(u0, top + 1.1), p(u1, top + 1.1), 0.05, 'blade');
+      rod(p(u0, top + 0.55), p(u1, top + 0.55), 0.03, 'dark');
+      const len = u1 - u0,
+        n = Math.max(1, Math.round(len / 4));
+      for (let k = 0; k <= n; k++) {
+        const u = u0 + (k * len) / n;
+        rod(p(u, top), p(u, top + 1.1), 0.05, 'dark');
       }
+      const mid = p((u0 + u1) / 2, top + 0.52);
+      put('box', mid, across ? [0.02, 0.48, len / 2] : [len / 2, 0.48, 0.02], 'glass', yaw);
+    };
+    if (sol.kind === 'bridge') {
+      // the balcony lies on the bridge's +z side (src/hall.js hallSolids), 26 m in from the terrace
+      const B = H.terrace - 26 - (H.ring[1] - 1 + H.terrace - 8) / 2;
+      rail(-hx + 0.5, hx - 0.5, -(hz - 0.1));
+      rail(-hx + 0.5, B - 6, hz - 0.1);
+      rail(B + 2, hx - 0.5, hz - 0.1);
+    }
+    if (sol.kind === 'terrace') {
+      rail(-hx + 0.2, hx - 0.2, hz - 0.1);
+      rail(-hx + 0.2, hx - 0.2, -(hz - 0.1));
+      rail(-hz + 0.2, hz - 0.2, hx - 0.1, true);
+    }
   }
 
   // light falling through the roof's opening
@@ -472,5 +514,7 @@ export function hallScene(seed = 49, H = HALL) {
       size: R(0.7, 1.6),
     });
   }
-  return { boxes: boxes.filter(b => b.kind !== 'none'), shafts, drones };
+  // where the hall's reflections are seen from (src/hallview.js): open air above the bridge, halfway to the tower
+  const eye = [DIR[0] * 80, 12, DIR[1] * 80];
+  return { boxes, lathes, shafts, drones, eye };
 }
