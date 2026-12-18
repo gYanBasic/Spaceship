@@ -4,12 +4,11 @@
 //! The blast is a shockwave that runs outward. Whatever its front reaches is thrown straight away from the blast,
 //! harder the nearer it was: one rule for the giant, the robots, loose pieces, other mines and the fighter alike.
 //!
-//! Ported in full. The robots' side (knock_mob, hurt_mob) and the ship's (blast_machines) come through
-//! `arms::StandIn` until mobs.rs and ship.rs land them.
+//! Ported in full.
 use std::f64::consts::PI;
 
 use crate::mobs::MobHow;
-use crate::arms::{HARM, How, StandIn};
+use crate::arms::{HARM, How};
 use crate::core::{DT, MobId, Owner, PartId};
 use crate::math::{UP, V3, clamp, yaw_of};
 use crate::mobs::{KNOCK, ROBOT_KG};

@@ -29,6 +29,9 @@ mod rate;
 mod stroke;
 mod thrust;
 mod top;
+mod conduits;
+mod rooms;
+mod systems;
 
 type Check = fn() -> Result<(), String>;
 
@@ -70,6 +73,21 @@ const CHECKS: &[(&str, Check, &str)] = &[
     ("duo", duo::run, "two fighters, 60 s"),
     ("top", top::run, "what knocks the monster down"),
     ("rate", rate::run, "nonstop attacking, 12 one-minute fights"),
+    (
+        "systems",
+        systems::run,
+        "the ship's systems on their own: cascades, answers, the mirror, breaking in",
+    ),
+    (
+        "conduits",
+        conduits::run,
+        "where each link's pipe, tray or belt runs; nothing in machines, laid the same twice",
+    ),
+    (
+        "rooms",
+        rooms::run,
+        "the ship: starts, the way through doors, walls, locks, weapons on machines, step time",
+    ),
 ];
 
 fn main() {

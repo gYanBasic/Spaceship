@@ -3,9 +3,6 @@
 //! Ported in full: the tables (ARMS, HARM), equip, hurt and the three killing blows (one clean plane, broken to pieces,
 //! a hole straight through), carving cubes out and what falls apart after, a ray through cubes (cast) and the bore it
 //! burns, the gun (shoot, bolts, the beam) and the mallet (its pass, pound, bounce).
-//!
-//! What it calls in ship.rs (`owner_of`, `hit_machine`, `beam_machine`, `blast_machines`) comes through the `StandIn`
-//! trait at the bottom until that lands.
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
@@ -14,7 +11,6 @@ use rapier3d::prelude::*;
 use crate::mobs::MobHow;
 use crate::core::{DT, GROUP, Owner, Part, PartId, groups};
 use crate::fighter::Beam;
-use crate::map::Box3;
 use crate::math::{UP, V3, Z, clamp, lerp, wrap, yaw_dir, yaw_of};
 use crate::sim::Sim;
 use crate::voxels::V;
@@ -1290,34 +1286,6 @@ MobHow { kind: "pierce", at: h.p, dir: d, n: None, part: Some(q), size: 0.3 },
         );
         self.bounce();
     }
-}
-
-// ================================================================ stand-ins
-/// STAND-IN until ship.rs lands these (JS ship.js `ownerOf`, `hitMachine`, `beamMachine`, `blastMachines`). It is a trait so that the real methods take over by themselves: Rust picks an inherent
-/// `impl Sim` method before a trait method of the same name. Once all of them exist, delete this trait and its
-/// impl (and the `use crate::arms::StandIn` in mines.rs). If a real one takes other arguments, the call sites here and
-/// in mines.rs will not compile: change them to match.
-///
-/// `hurt_mob` takes the part that was hit apart from `How` (JS `how.part`), as How has no such field.
-pub(crate) trait StandIn {
-    fn owner_of(&self, bx: Option<&Box3>) -> Option<String>;
-    fn hit_machine(&mut self, id: &str, amount: f64, at: V3, how: &str);
-    fn beam_machine(&mut self, id: &str, amount: f64, at: V3);
-    fn blast_machines(&mut self, at: V3);
-}
-impl StandIn for Sim {
-    /// A solid box hit by a ray: whose it is, if anyone's (ship.box_owner is already filled in by the ship).
-    fn owner_of(&self, bx: Option<&Box3>) -> Option<String> {
-        let bx = bx?;
-        self.ship
-            .box_owner
-            .iter()
-            .find(|(o, _)| *o == bx.of)
-            .map(|(_, id)| id.clone())
-    }
-    fn hit_machine(&mut self, _id: &str, _amount: f64, _at: V3, _how: &str) {}
-    fn beam_machine(&mut self, _id: &str, _amount: f64, _at: V3) {}
-    fn blast_machines(&mut self, _at: V3) {}
 }
 
 #[cfg(test)]

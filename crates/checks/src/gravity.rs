@@ -185,8 +185,7 @@ pub fn run() -> Result<(), String> {
         if s.g_now != 0.0 {
             fail("the ship did not reach zero gravity".into());
         }
-        // STAND-IN until systems.rs lands Systems::damage: the JS broke the throttle here
-        // (s.systems.damage('throttle', 1e6)); the stub graph has no throttle to break.
+        s.systems.as_mut().expect("the ship's systems").damage("throttle", 1e6);
         s.set_gravity(1.0);
         for _ in 0..120 * 2 {
             s.step();
