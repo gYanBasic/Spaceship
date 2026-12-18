@@ -1,13 +1,12 @@
 //! The great hall (map 'hall'): the fighter starts on the terrace, walks the long bridge to the ring round the tower,
-//! and drops onto the balcony beside the bridge (tools/checks/hall.mjs). Until the real hall replaces the stand-in floor
-//! in sim.rs, this check fails.
+//! and drops onto the balcony beside the bridge (tools/checks/hall.mjs).
 use sim::math::V3;
+use sim::places::hall::HALL;
 
 use crate::fkit::{root_y, sim};
 
-/// STAND-IN until places/hall.rs exports HALL: the numbers of src/hall.js this check walks by.
-const RING: [f64; 2] = [20.0, 27.0];
-const TERRACE: f64 = 150.0;
+const RING: [f64; 2] = HALL.ring;
+const TERRACE: f64 = HALL.terrace;
 
 pub fn run() -> Result<(), String> {
     let mut bad = Vec::new();

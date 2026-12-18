@@ -22,47 +22,7 @@ use crate::ship::Ship;
 use crate::systems::Systems;
 use crate::voxels::{TOUGH, V};
 
-// STAND-IN until the hall agent's places/deep.rs and places/hall.rs land: the same four functions, each place a plain
-// floor. Then delete this module and use `crate::places::{deep, hall}` instead.
-mod places_stand_in {
-    pub mod deep {
-        use crate::places::{Solid, Start};
-        pub fn solids() -> Vec<Solid> {
-            vec![Solid {
-                c: [0.0, -0.175, 0.0],
-                h: [20.0, 0.175, 20.0],
-                q: [0.0, 0.0, 0.0, 1.0],
-                kind: "floor",
-            }]
-        }
-        pub fn start() -> Start {
-            Start {
-                x: 10.0,
-                z: -3.0,
-                yaw: 0.0,
-            }
-        }
-    }
-    pub mod hall {
-        use crate::places::{Solid, Start};
-        pub fn solids() -> Vec<Solid> {
-            vec![Solid {
-                c: [0.0, -1.0, 0.0],
-                h: [40.0, 1.0, 40.0],
-                q: [0.0, 0.0, 0.0, 1.0],
-                kind: "bottom",
-            }]
-        }
-        pub fn start() -> Start {
-            Start {
-                x: 20.0,
-                z: 20.0,
-                yaw: 0.0,
-            }
-        }
-    }
-}
-use places_stand_in::{deep, hall};
+use crate::places::{deep, hall};
 
 /// A place with ground at any height: its solids, where a fighter starts; the giant waits in a pen far off.
 #[derive(Clone, Copy, Debug)]

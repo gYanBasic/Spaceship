@@ -1,16 +1,15 @@
 //! The deep room (map 'deep'): can the fighter walk the spiral ramp down, does it know how high the ground under it is,
 //! and what happens when it steps off into the pit (tools/checks/deep.mjs).
 //!
-//! The stepping stones are read from the built room (Sim::deep_solids, the JS deepSolids()). Until the real deep room
-//! replaces the stand-in floor in sim.rs there is no spiral and no stones, so this check fails.
+//! The stepping stones are read from the built room (Sim::deep_solids, the JS deepSolids()).
 use sim::math::V3;
+use sim::places::deep::DEEP;
 
 use crate::fkit::{root_y, sim};
 
-/// STAND-IN until places/deep.rs exports DEEP: the numbers of src/deep.js this check walks by.
-const PIT: f64 = 6.5;
-const OUTER: f64 = 15.0;
-const DEPTH: f64 = 24.0;
+const PIT: f64 = DEEP.pit;
+const OUTER: f64 = DEEP.outer;
+const DEPTH: f64 = DEEP.depth;
 
 pub fn run() -> Result<(), String> {
     let mut bad = Vec::new();
