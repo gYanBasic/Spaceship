@@ -79,12 +79,17 @@ function rng(seed) {
 }
 
 // The scenery. Kinds: struct (pale structure), shade (its darker parts), dark (the tower, machinery), glow (lights),
-// green (AHIMSA's side lights, kept small). { boxes: [{ c, h, q, kind, tone }], shafts: [{ c, h, q }], drones: [...] }
+// green (AHIMSA's side lights, kept small). Shapes: box, and three cuts of the cube for sharp forms, all on the cube's
+// grid: wedge (a cube cut corner to corner: flat bottom, a slope up to its back edge, local -z), prow (a block that
+// narrows to a point at local +x, seen from above), spike (a pyramid, point up).
+// { boxes: [{ c, h, q, kind, tone, shape }], shafts: [{ c, h, q }], drones: [...] }
 export function hallScene(seed = 49, H = HALL) {
   const r = rng(seed),
     R = (a, b) => a + (b - a) * r(),
     boxes = [],
-    box = (c, h, kind, yaw = 0, tilt = 0, tone = 1) => boxes.push({ c, h, q: turn(yaw, tilt), kind, tone }),
+    box = (c, h, kind, yaw = 0, tilt = 0, tone = 1, shape = 'box') =>
+      boxes.push({ c, h, q: turn(yaw, tilt), kind, tone, shape }),
+    cut = (shape, c, h, kind, yaw = 0, tilt = 0, tone = 1) => box(c, h, kind, yaw, tilt, tone, shape),
     polar = (rad, a, y) => [Math.cos(a) * rad, y, Math.sin(a) * rad],
     tall = H.roof - H.floor;
 
@@ -105,7 +110,7 @@ export function hallScene(seed = 49, H = HALL) {
       0,
       R(0.85, 1.05),
     );
-    if (rib) box(polar(H.R - 2.2, a, (H.floor + H.roof) / 2), [0.8, tall / 2, 1.2], 'dark', yaw);
+    if (rib) cut('prow', polar(H.R - 3.5, a, (H.floor + H.roof) / 2), [3.5, tall / 2, 1.1], 'dark', Math.PI - a);
     for (const y of ledges) {
       box(polar(H.R - 1, a, y), [wide / 2, 0.6, 1.4], 'shade', yaw, 0, 0.9);
       for (let i = 0; i < 3; i++)
@@ -171,14 +176,47 @@ export function hallScene(seed = 49, H = HALL) {
         'shade',
         -a - Math.PI / 2,
       );
-      box(
-        polar(mid, a, y - 2),
-        [(((2 * Math.PI) / 40) * ro) / 2 - 0.3, 1, (ro - H.tower) / 2 - 1.5],
+      cut(
+        'wedge',
+        polar(mid, a, y - 6.2),
+        [(((2 * Math.PI) / 40) * ro) / 2 + 0.05, 5, (ro - H.tower) / 2],
         'dark',
-        -a - Math.PI / 2,
-      );
+        -a + Math.PI / 2,
+        Math.PI,
+      ); // the collar's underside tapers back into the tower
       if (k % 2) box(polar(ro + 0.1, a, y), [0.5, 0.25, 0.1], 'glow', -a - Math.PI / 2);
     }
+  }
+
+  // great blades standing out from the tower, thin and polished
+  for (let k = 0; k < 7; k++) {
+    const a = R(0, 2 * Math.PI),
+      len = R(10, 26),
+      hgt = R(18, 60);
+    cut('prow', polar(H.tower + len / 2, a, R(-120, 90)), [len / 2, hgt / 2, 0.14], 'blade', -a);
+  }
+  // great curved panes of glass round the tower, nearly clear, catching the light
+  for (const [rad, a0, span, y0, y1] of [
+    [46, R(0, 6.3), 1.9, -20, 60],
+    [92, R(0, 6.3), 1.2, -70, 40],
+    [140, R(0, 6.3), 0.8, 10, 110],
+  ]) {
+    const n = Math.ceil((span * rad) / 6);
+    for (let k = 0; k < n; k++) {
+      const a = a0 + (k + 0.5) * (span / n);
+      box(
+        polar(rad, a, (y0 + y1) / 2),
+        [((span / n) * rad) / 2 + 0.02, (y1 - y0) / 2, 0.06],
+        'glass',
+        -a - Math.PI / 2,
+      );
+      if (k % 3 === 0) box(polar(rad + 0.1, a, (y0 + y1) / 2), [0.08, (y1 - y0) / 2, 0.1], 'blade', -a - Math.PI / 2);
+    }
+    for (const yy of [y0, y1])
+      for (let k = 0; k < n; k++) {
+        const a = a0 + (k + 0.5) * (span / n);
+        box(polar(rad, a, yy), [((span / n) * rad) / 2 + 0.05, 0.25, 0.3], 'dark', -a - Math.PI / 2);
+      }
   }
 
   // giant rings round the tower, slightly tilted, studded with lights
@@ -225,14 +263,88 @@ export function hallScene(seed = 49, H = HALL) {
       c = Math.cos(yaw),
       s = Math.sin(yaw),
       at = (u, v, h) => [x + u * c + v * s, h, z - u * s + v * c];
-    box([x, y, z], [w / 2, th / 2, d / 2], 'struct', yaw, 0, R(0.85, 1.05));
-    box(at(0, 0, y + th / 2 + 0.15), [w / 2 - 0.4, 0.15, d / 2 - 0.4], 'shade', yaw, 0, 0.95);
+    // about half the big platforms are dark hulls, the near-black masses of #49; the rest are grey. Their decks are
+    // khaki, the one warm tint in the haze
+    const hull = w > 18 && r() < 0.55,
+      mk = hull ? 'dark' : 'struct',
+      sk = hull ? 'hull' : 'shade';
+    box([x, y, z], [w / 2, th / 2, d / 2], mk, yaw, 0, R(0.85, 1.05));
+    box(at(0, 0, y + th / 2 + 0.15), [w / 2 - 0.4, 0.15, d / 2 - 0.4], 'deck', yaw, 0, R(0.85, 1.05));
     box(at(0, d / 2 - 0.1, y + th / 2 - 0.3), [w / 2 - 0.8, 0.1, 0.1], r() < 0.18 ? 'green' : 'glow', yaw);
-    // under it: shrinking tiers, pipes and loose machinery
+    // a row of small lights along each long edge of a deck
+    const dots = (yy, hw, hd) => {
+      for (const side of [-1, 1])
+        for (let u = -hw + 0.8; u < hw; u += 1.7)
+          box(at(u, side * (hd + 0.03), yy), [0.11, 0.07, 0.04], 'glow', yaw, 0, 0.75);
+    };
+    const ends = r() < 0.6 ? [1, -1] : r() < 0.5 ? [1] : [],
+      lens = ends.map(() => R(4, Math.min(16, w * 0.6)));
+    ends.forEach((end, i) => {
+      const len = lens[i],
+        e = end > 0 ? 0 : Math.PI;
+      cut('prow', at(end * (w / 2 + len / 2), 0, y), [len / 2, th / 2, d / 2], mk, yaw + e, 0, R(0.85, 1.05));
+    });
+    dots(y + th / 2 - 0.35, w / 2, d / 2);
+    // big platforms are several decks, like floors of a building: a dark recessed band between each, lights along
+    // every deck edge and in the bands, and each deck's bow a little shorter, so the bow steps down to a point
+    let bot = y - th / 2;
+    const decks = w > 16 ? Math.floor(R(1, 4.99)) : 0;
+    for (let k = 1; k <= decks; k++) {
+      const gap = R(1.2, 2.4),
+        dt = R(1.4, 2.6),
+        shrink = 1 - k * R(0.04, 0.1),
+        hw = (w / 2) * shrink,
+        hd = (d / 2) * shrink;
+      box(at(0, 0, bot - gap / 2), [hw - 1.2, gap / 2, hd - 1.2], 'dark', yaw, 0, R(0.8, 1.1));
+      for (let l = 0; l < hw * 1.2; l++)
+        if (r() < 0.5)
+          box(
+            at(R(-hw + 2, hw - 2), (r() < 0.5 ? -1 : 1) * (hd - 1.15), bot - gap / 2),
+            [R(0.2, 0.9), 0.12, 0.04],
+            'glow',
+            yaw,
+            0,
+            R(0.5, 0.9),
+          );
+      bot -= gap;
+      box(at(0, 0, bot - dt / 2), [hw, dt / 2, hd], k % 2 ? sk : mk, yaw, 0, R(0.85, 1.05));
+      ends.forEach((end, i) => {
+        const len = lens[i] * (1 - k * 0.22);
+        if (len > 1.5)
+          cut(
+            'prow',
+            at(end * (hw + len / 2), 0, bot - dt / 2),
+            [len / 2, dt / 2, hd],
+            k % 2 ? sk : mk,
+            yaw + (end > 0 ? 0 : Math.PI),
+            0,
+            R(0.85, 1.05),
+          );
+      });
+      dots(bot - 0.3, hw, hd);
+      bot -= dt;
+    }
+    // thin sharp plates of polished metal sliding out past a long edge, knife-edged
+    for (let b = 0; b < (r() < 0.7 ? Math.floor(R(1, 3.99)) : 0); b++) {
+      const side = r() < 0.5 ? -1 : 1,
+        reach = R(2.5, 9),
+        span = R(4, w * 0.8),
+        hy = R(bot + 0.5, y + th / 2 - 0.3);
+      cut(
+        'prow',
+        at(R(-w / 2 + span / 2, w / 2 - span / 2), side * (d / 2 + reach / 2 - 0.5), hy),
+        [reach / 2, 0.07, span / 2],
+        'blade',
+        yaw - side * (Math.PI / 2),
+      );
+    }
+    // under it all: a keel narrowing to a point, shrinking tiers, pipes and loose machinery
     let uw = w * 0.8,
       ud = d * 0.8,
-      uy = y - th / 2;
-    for (let t = 0; t < 3 && uw > 2; t++) {
+      uy = bot;
+    const keel = R(3, 12);
+    cut('spike', at(0, 0, bot - keel / 2), [w * 0.42, keel / 2, d * 0.38], 'dark', yaw, Math.PI, R(0.8, 1.1));
+    for (let t = 0; t < 2 && uw > 2; t++) {
       const hh = R(0.8, 2.2);
       box(at(R(-1, 1), R(-1, 1), uy - hh / 2), [uw / 2, hh / 2, ud / 2], 'dark', yaw, 0, R(0.8, 1.2));
       uy -= hh;
@@ -241,12 +353,12 @@ export function hallScene(seed = 49, H = HALL) {
     }
     for (let p = 0; p < 4; p++) {
       const len = R(2, 12);
-      box(at(R(-w / 3, w / 3), R(-d / 3, d / 3), y - th / 2 - len / 2), [0.15, len / 2, 0.15], 'dark', yaw);
+      box(at(R(-w / 3, w / 3), R(-d / 3, d / 3), bot - len / 2), [0.15, len / 2, 0.15], 'dark', yaw);
     }
     for (let p = 0; p < 14; p++) {
       const sz = R(0.25, 0.8);
       box(
-        at(R(-w / 2.4, w / 2.4), R(-d / 2.4, d / 2.4), y - th / 2 - sz),
+        at(R(-w / 2.4, w / 2.4), R(-d / 2.4, d / 2.4), bot - sz),
         [sz, sz, sz * R(0.6, 1.5)],
         r() < 0.5 ? 'dark' : 'shade',
         yaw,
@@ -262,7 +374,9 @@ export function hallScene(seed = 49, H = HALL) {
         v = R(-d / 2 + bd, d / 2 - bd),
         base = y + th / 2 + 0.3;
       box(at(u, v, base + bh / 2), [bw / 2, bh / 2, bd / 2], r() < 0.3 ? 'shade' : 'struct', yaw, 0, R(0.9, 1.1));
-      box(at(u, v, base + bh + 0.2), [bw / 2 - 0.2, 0.2, bd / 2 - 0.2], 'shade', yaw);
+      if (r() < 0.45)
+        cut('wedge', at(u, v, base + bh + 0.9), [bw / 2, 0.9, bd / 2], 'shade', yaw + (r() < 0.5 ? 0 : Math.PI));
+      else box(at(u, v, base + bh + 0.2), [bw / 2 - 0.2, 0.2, bd / 2 - 0.2], 'shade', yaw);
       for (let l = 0; l < 6; l++)
         if (r() < 0.7)
           box(
@@ -280,6 +394,7 @@ export function hallScene(seed = 49, H = HALL) {
         [px, , pz] = at(u, v, 0),
         top = y + th / 2 + ph;
       box([px, y + th / 2 + ph / 2, pz], [0.3, ph / 2, 0.3], 'shade', 0);
+      cut('spike', [px, top + 3, pz], [0.32, 3, 0.32], 'shade');
       for (let k = 0; k < 20; k++) {
         const aa = (k * 2 * Math.PI) / 20;
         box(

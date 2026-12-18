@@ -329,6 +329,21 @@ async function start() {
   });
   addEventListener('pointermove', e => mouse.set((e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2));
   addEventListener('contextmenu', e => e.preventDefault());
+  // the middle button turns the camera round the fighter: hold it and drag (walking stays relative to the camera)
+  let turning = null;
+  $('#c').addEventListener('mousedown', e => {
+    if (e.button !== 1) return;
+    e.preventDefault(); // no autoscroll
+    turning = e.clientX;
+  });
+  addEventListener('mousemove', e => {
+    if (turning === null) return;
+    view.turn -= (e.clientX - turning) * 0.006;
+    turning = e.clientX;
+  });
+  addEventListener('mouseup', e => {
+    if (e.button === 1) turning = null;
+  });
   // mousedown, not pointerdown: pressing a second button while the first is held fires no second pointerdown
   $('#c').addEventListener('mousedown', e => {
     snd.wake();

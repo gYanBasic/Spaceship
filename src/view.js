@@ -349,10 +349,10 @@ export class View {
       this.field.visible = !name;
       this.scene.background.set(name === 'hall' ? HALL_LOOK.haze : name ? SHIP_SKY : C.far);
       if (name === 'deep' && sim.deepSolids) this.deep = new DeepView(this.scene, sim.deepSolids, this.tones);
-      if (name === 'hall' && sim.deepSolids) this.hall = new HallView(this.scene, sim.deepSolids, hallScene());
+      if (name === 'hall' && sim.deepSolids) this.hall = new HallView(this.scene, sim.deepSolids, hallScene(), this.r);
       // the hall is the test of real lighting: tone mapping, glow (a bloom pass) and a far view; elsewhere as before
       this.r.toneMapping = this.hall ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
-      this.r.toneMappingExposure = 1.05;
+      this.r.toneMappingExposure = 0.92;
       this.hemi.intensity = this.hall ? 0.45 : 1.25; // the hall brings its own sky light
       this.cam.far = this.hall ? 2400 : 120;
       this.cam.updateProjectionMatrix();

@@ -17,6 +17,7 @@ Open `index.html` with a double-click. One fighter, one giant and a pack of smal
 | G | gravity test: 100%, 50%, 20%, none, 150% (in the ship it moves the engine throttle, and the field follows) |
 | K | places, in turn: the ship, the deep room (a pit 24 m deep, a spiral ramp, stepping stones), the great hall (the look test after reference #49) |
 | V | in the great hall: a low camera behind the fighter; the mouse looks around. The wheel zooms far out there |
+| Middle mouse drag | turns the camera round the fighter |
 | Shift | slow motion |
 | T | new monster, any time |
 | L | how everything is drawn: mature (the default; a finer, adult fighter, worn robots, the giant as a war machine) or classic |
