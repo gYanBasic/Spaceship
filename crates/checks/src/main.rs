@@ -6,6 +6,7 @@
 //! To add a check: put `pub fn run() -> Result<(), String>` in src/<name>.rs, add `mod <name>;` and one line to CHECKS.
 mod arms;
 mod boot;
+mod keep;
 mod face;
 mod giant;
 mod hug;
@@ -41,6 +42,7 @@ type Check = fn() -> Result<(), String>;
 /// Every check by name, in the order `all` runs them.
 const CHECKS: &[(&str, Check, &str)] = &[
     ("boot", boot::run, "every map builds and runs 10 s with no input"),
+    ("keep", keep::run, "the weapon stays in the hand through a fall"),
     (
         "same",
         same::run,

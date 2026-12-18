@@ -1973,7 +1973,7 @@ impl Sim {
         } else {
             0.0
         };
-        if f.grip >= 1.0 && f.torn > 0.1 {
+        if f.grip >= 1.0 && f.torn > 0.6 {
             self.log.disarmed = true;
             self.drop_sword(-1.1);
             self.emit("disarm", ev![]);
@@ -2067,7 +2067,7 @@ impl Sim {
         self.emit("spring", ev!["p" => p]);
     }
 
-    /// Off their feet: every part becomes a body of its own, joined like a skeleton, and the sword drops.
+    /// Off their feet: every part becomes a body of its own, joined like a skeleton, the sword still in the hand.
     pub fn fall(&mut self) {
         let w = self.who;
         if !self.crew[w].f.up {
@@ -2149,7 +2149,21 @@ impl Sim {
             hinge(self, &format!("thigh{s}"), &format!("shin{s}"), 0.03, 2.2);
             hinge(self, &format!("shin{s}"), &format!("foot{s}"), -0.4, 0.85);
         }
-        self.drop_sword(-1.0);
+        // the sword stays in the hand: fixed to the forearm as the fall found them, unable to cut until they stand
+        if self.crew[w].f.grip < 1.0 {
+            self.drop_sword(-1.0); // already out of the hand: it stays where it is
+        } else {
+            let fa = part("farmR");
+            let hand = *self.world.bodies[self.parts[fa].rb.expect("rag body")].position();
+            let (srb, scol) = (self.crew[w].s.rb, self.crew[w].s.col);
+            let held = hand.inverse() * *self.world.bodies[srb].position();
+            self.world.bodies[srb].set_gravity_scale(1.0, true);
+            self.world.colliders[scol].set_collision_groups(groups(GROUP::DEBRIS, GROUP::GROUND));
+            let j = FixedJointBuilder::new().local_frame1(held).local_frame2(Pose::IDENTITY);
+            let h = self.world.insert_impulse_joint(self.parts[fa].rb.expect("rag body"), srb, j);
+            self.crew[w].f.joints.push(h);
+            self.crew[w].f.grip = -1.0;
+        }
         let f = &mut self.crew[w].f;
         f.mode = "guard";
         f.threat = None;
@@ -2246,7 +2260,7 @@ impl Sim {
         f.limbs = Default::default();
         f.shock = V3::ZERO;
         f.lean = V3::ZERO;
-        f.grip = -0.4;
+        f.grip = 0.0; // the hand calls the sword straight back
         f.t = 0.0;
         let facing = f.facing;
         f.gait.place(pos, facing, LEGS.width, 0.0);
