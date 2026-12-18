@@ -322,16 +322,18 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The stand-in, roughly what the hall looks like from the open air above the bridge: haze all round, dusky below and
-/// bright above, the near-black tower towards the middle, the bright opening overhead.
+/// The stand-in, roughly what the hall looks like from the open air between the balcony and the vehicle: haze all
+/// round, dusky below and bright above, the vehicle's near-black mass ahead, light overhead.
 fn radiance(d: Vec3) -> Vec3 {
     let low = super::srgb(look::FOG_LOW);
     let high = super::srgb(look::FOG_HIGH);
     let low = Vec3::new(low.red, low.green, low.blue);
     let high = Vec3::new(high.red, high.green, high.blue);
     let mut c = low.lerp(high, smooth(-0.35, 0.45, d.y));
-    let dir = sim::places::hall::dir();
-    let mid = Vec2::new(-dir[0] as f32, -dir[1] as f32).normalize();
+    // the vehicle's dark mass, seen from the open air between the balcony and it
+    let b = sim::places::bay::hall();
+    let to = super::bay::parts::v(b.frame().shield() + b.origin) - super::bay::eye(b);
+    let mid = Vec2::new(to.x, to.z).normalize_or(Vec2::NEG_Y);
     let flat = Vec2::new(d.x, d.z).normalize_or_zero();
     let tower = (1.0 - smooth(0.17, 0.22, flat.angle_to(mid).abs())) * (1.0 - smooth(0.55, 0.75, d.y));
     c = c.lerp(Vec3::splat(0.02), tower * 0.85);

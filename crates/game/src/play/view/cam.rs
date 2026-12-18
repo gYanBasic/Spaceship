@@ -67,8 +67,14 @@ pub fn follow(
     mut cam: ResMut<Cam>,
     mut dice: ResMut<Dice>,
     mut q: Query<(&mut Transform, &mut Projection), With<GameCamera>>,
+    mut map: Local<String>,
 ) {
     let Some(f) = seen.mine() else { return };
+    if *map != seen.map {
+        // the great hall turns the camera behind the fighter as it starts, looking down the nave
+        cam.turn = if seen.map == "hall" { crate::hall::bay::views::game_turn() } else { 0.62 };
+        *map = seen.map.clone();
+    }
     let Ok((mut tf, mut proj)) = q.single_mut() else { return };
     let real = seen.real;
     let m = seen.giant.at;

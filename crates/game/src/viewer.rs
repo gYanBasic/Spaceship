@@ -17,7 +17,6 @@ use std::path::PathBuf;
 
 use crate::hall::{self, Place, env::EnvCube, haze::Haze, look};
 use crate::voxels::{Look, VoxelPart, VoxelsPlugin, bend_arm, shape};
-use sim::places::hall as hd;
 use sim::voxels::fighter_grids;
 
 /// What the command line asked for.
@@ -55,7 +54,7 @@ pub struct ViewCamera {
 /// The figure's feet: where a fighter starts in the place.
 fn figure_at(place: Place) -> Vec3 {
     let s = match place {
-        Place::Hall => hd::start(),
+        Place::Hall => sim::places::hall::start(),
         Place::Deep => sim::places::deep::start(),
     };
     Vec3::new(s.x as f32, 0.0, s.z as f32)
@@ -64,7 +63,14 @@ fn figure_at(place: Place) -> Vec3 {
 fn spawn_camera(mut commands: Commands, args: Res<ViewerArgs>, env: Res<EnvCube>) {
     let high = hall::srgb(look::FOG_HIGH);
     let feet = figure_at(args.place);
-    let (tf, fov) = eye_view(args.place, feet);
+    let (tf, fov) = match args.place {
+        Place::Hall => shot_list(Place::Hall)
+            .into_iter()
+            .find(|s| s.0 == "start")
+            .map(|s| (s.1, s.2))
+            .unwrap_or_else(|| eye_view(args.place, feet)),
+        Place::Deep => eye_view(args.place, feet),
+    };
     let (yaw, pitch, _) = tf.rotation.to_euler(EulerRot::YXZ);
     let on = |name: &str| !args.off.iter().any(|o| o == name);
     let mut e = commands.spawn((
@@ -211,9 +217,17 @@ fn pose_fighter() -> std::collections::HashMap<String, Transform> {
 }
 
 /// The real fighter, dressed in the mature look (the voxels module's cubes and drawing), standing where a fighter
-/// starts and facing the middle of the place, so the room is judged against the robot it is built for.
+/// starts (and in the great hall, also on the bridge by the cut opening and on the floor), so the room is judged
+/// against the robot it is built for.
 fn spawn_figure(mut commands: Commands, args: Res<ViewerArgs>) {
-    let feet = figure_at(args.place);
+    let figures = match args.place {
+        Place::Hall => hall::bay::views::figures(sim::places::bay::hall()),
+        Place::Deep => {
+            let feet = figure_at(args.place);
+            let to = -Vec2::new(feet.x, feet.z);
+            vec![(feet, to.x.atan2(to.y))]
+        }
+    };
     let look = Look::Mature;
     let grids = fighter_grids();
     let mut tr = pose_fighter();
@@ -224,20 +238,21 @@ fn spawn_figure(mut commands: Commands, args: Res<ViewerArgs>) {
         tr.insert(format!("uarm{n}"), u);
         tr.insert(format!("farm{n}"), a);
     }
-    let to = -Vec2::new(feet.x, feet.z);
-    let root = commands
-        .spawn((
-            Transform::from_translation(feet).with_rotation(Quat::from_rotation_y(to.x.atan2(to.y))),
-            Visibility::default(),
-            Name::new("fighter"),
-        ))
-        .id();
-    for (role, grid) in grids.parts() {
-        let g = shape(look, grid, "F", role, grid.count).into_owned();
-        let e = commands
-            .spawn((VoxelPart::new(g), tr[role], Visibility::default()))
+    for (feet, yaw) in figures {
+        let root = commands
+            .spawn((
+                Transform::from_translation(feet).with_rotation(Quat::from_rotation_y(yaw)),
+                Visibility::default(),
+                Name::new("fighter"),
+            ))
             .id();
-        commands.entity(root).add_child(e);
+        for (role, grid) in grids.parts() {
+            let g = shape(look, grid, "F", role, grid.count).into_owned();
+            let e = commands
+                .spawn((VoxelPart::new(g), tr[role], Visibility::default()))
+                .id();
+            commands.entity(root).add_child(e);
+        }
     }
 }
 
@@ -274,17 +289,30 @@ fn game_view(feet: Vec3, turn: f32, d: f32) -> (Transform, f32) {
     )
 }
 
-/// The fixed cameras of --shots.
+/// The fixed cameras of --shots: in the great hall the views found from its parts (crate::hall::bay::views) and the
+/// game's own camera at the start; in the deep room the eye, the game's camera and a close view.
 fn shot_list(place: Place) -> Vec<(&'static str, Transform, f32)> {
     let feet = figure_at(place);
-    let view = hd::HALL.view as f32;
+    if place == Place::Hall {
+        let turn = hall::bay::views::game_turn();
+        let mut v: Vec<(&'static str, Transform, f32)> = hall::bay::views::hall_shots()
+            .iter()
+            .map(|s| (s.name, Transform::from_translation(s.eye).looking_at(s.to, Vec3::Y), s.fov))
+            .collect();
+        for (n, d) in [("game", 27.0), ("zoomed", 95.0)] {
+            let (t, f) = game_view(feet, turn, d);
+            v.push((n, t, f));
+        }
+        return v;
+    }
+    let view = 0.62f32;
     let mut v = vec![
         ("eye", eye_view(place, feet)),
         ("game", game_view(feet, view, 27.0)),
         ("zoomed", game_view(feet, view, 95.0)),
         ("turned", game_view(feet, view + 1.9, 27.0)),
     ];
-    // close: the figure on the floor, from behind and to one side, the hall beyond it
+    // close: the figure on the floor, from behind and to one side, the room beyond it
     let toward = -Vec3::new(feet.x, 0.0, feet.z).normalize();
     let side = Vec3::new(-toward.z, 0.0, toward.x);
     let cpos = feet - toward * 2.6 + side * 1.9 + Vec3::Y * 1.5;
@@ -296,17 +324,6 @@ fn shot_list(place: Place) -> Vec<(&'static str, Transform, f32)> {
             45f32.to_radians(),
         ),
     ));
-    // ref49: like the reference, from high on the near side across to the tower standing on the right, the ring's
-    // walkway sweeping through the middle, decks and hulls below, haze beyond
-    if place == Place::Hall {
-        let a = hd::at() as f32 + 0.75;
-        let pos = Vec3::new(a.cos() * 92.0, 30.0, a.sin() * 92.0);
-        let look_at = Vec3::new(0.0, 2.0, 0.0);
-        let mut tf = Transform::from_translation(pos).looking_at(look_at, Vec3::Y);
-        // swing the view so the tower stands right of centre
-        tf.rotate_y(0.34);
-        v.push(("ref49", (tf, 58f32.to_radians())));
-    }
     v.into_iter().map(|(n, (t, f))| (n, t, f)).collect()
 }
 

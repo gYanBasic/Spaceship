@@ -14,6 +14,7 @@
 //!   game --place hall|deep                 a free camera in the great hall or the deep room
 //!   game --place hall --shots <dir>        fixed views saved as PNGs (and frame times), then exit
 //!   options: --tonemap aces|agx|tony|filmic|boring, --only <name,name>, --off <feature,feature> (see viewer.rs)
+//!   --size 1920x1080                       the window's size (1600x900 unless given), for either
 use bevy::{
     core_pipeline::tonemapping::Tonemapping, pbr::DefaultOpaqueRendererMethod, prelude::*, window::PresentMode,
 };
@@ -70,6 +71,12 @@ fn parse() -> Run {
                 i += 1;
                 continue;
             }
+            "--size" => {
+                let wh: Vec<u32> = value.as_deref().unwrap_or("").split('x').filter_map(|v| v.parse().ok()).collect();
+                if let [w, h] = wh[..] {
+                    SIZE.set((w, h)).ok();
+                }
+            }
             "--secs" => secs = value.as_deref().and_then(|v| v.parse().ok()).unwrap_or(secs),
             "--map" => map = value,
             "--arm" => arm = value,
@@ -124,11 +131,15 @@ fn parse() -> Run {
     }
 }
 
+/// The window's size, if --size gave one.
+static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+
 fn window(title: &str, free_running: bool) -> WindowPlugin {
+    let (w, h) = SIZE.get().copied().unwrap_or((1600, 900));
     WindowPlugin {
         primary_window: Some(Window {
             title: title.into(),
-            resolution: bevy::window::WindowResolution::new(1600, 900).with_scale_factor_override(1.0),
+            resolution: bevy::window::WindowResolution::new(w, h).with_scale_factor_override(1.0),
             // free-running when taking shots, so the frame times are real
             present_mode: if free_running {
                 PresentMode::AutoNoVsync
@@ -168,6 +179,8 @@ fn main() -> AppExit {
                 NetMode::Join { addr } => format!("VoxelClash: joined {addr}"),
             };
             let mut app = App::new();
+            // free-running while taking pictures, so the frame rate is real
+            let shooting = shots.is_some();
             if let Some(s) = shots {
                 std::fs::create_dir_all(&s.dir).expect("make the shots folder");
                 app.insert_resource(s);
@@ -176,7 +189,7 @@ fn main() -> AppExit {
             if mute {
                 app.add_systems(Startup, |mut bank: ResMut<SoundBank>| bank.muted = true);
             }
-            app.add_plugins(DefaultPlugins.set(window(&title, false)))
+            app.add_plugins(DefaultPlugins.set(window(&title, shooting)))
                 .insert_resource(Start(cfg))
                 .insert_resource(net)
                 // before PlayPlugin: a host makes room for a second fighter in the game it starts

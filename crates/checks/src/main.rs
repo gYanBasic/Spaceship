@@ -74,7 +74,7 @@ const CHECKS: &[(&str, Check, &str)] = &[
     ("hyper", hyper::run, "bash by hold time, and ragdoll joints past their range"),
     ("gravity", gravity::run, "jumps at each gravity, and fights in weak, no and strong gravity"),
     ("deep", deep::run, "the deep room: the spiral down, into the pit, the stepping stones"),
-    ("hall", hall::run, "the great hall: the bridge to the tower, a drop onto the balcony"),
+    ("hall", hall::run, "the great hall: balcony, terraces, bridge, into the vehicle"),
     ("duo", duo::run, "two fighters, 60 s"),
     ("top", top::run, "what knocks the monster down"),
     ("rate", rate::run, "nonstop attacking, 12 one-minute fights"),

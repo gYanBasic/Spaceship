@@ -14,19 +14,24 @@ struct Haze {
     gain: vec4<f32>,
     // the way towards the sun, and how much the haze warms towards it
     sun: vec4<f32>,
-    // the haze's colour lit by the sun, and how bright the core of light round the tower is
+    // the haze's colour lit by the sun, and how bright its core of light is
     warm: vec4<f32>,
+    // the core's centre, and its radius across (its radius up is gain.w)
+    core: vec4<f32>,
 }
 
-// the bright core of the haze, as in #49, blown white behind and round the central tower: how close the ray from the
-// camera over the vector d passes to the hall's upright axis, and at what height
+// the bright core of the haze, as in #49, blown white round the place's heart (the deep room's middle, the air before
+// the great hall's bore): how close the ray from the camera over the vector d passes to the core's upright axis, and
+// at what height against its centre
 fn core(cam: vec3<f32>, d: vec3<f32>) -> f32 {
+    let c = haze.core.xyz;
+    let rel = cam.xz - c.xz;
     let dd = max(dot(d.xz, d.xz), 1e-4);
-    let t = clamp(-dot(cam.xz, d.xz) / dd, 0.0, 1.0);
-    let q = cam.xz + d.xz * t;
+    let t = clamp(-dot(rel, d.xz) / dd, 0.0, 1.0);
+    let q = rel + d.xz * t;
     let y = cam.y + d.y * t;
-    let r = 64.0;
-    let up = (y + 10.0) / 120.0;
+    let r = haze.core.w;
+    let up = (y - c.y) / haze.gain.w;
     return exp(-dot(q, q) / (r * r)) * exp(-up * up) * haze.warm.w;
 }
 

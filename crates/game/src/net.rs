@@ -673,8 +673,12 @@ fn net_shots(
     shared: Option<Res<Shared>>,
     time: Res<Time<Real>>,
     mut exit: MessageWriter<AppExit>,
+    mut frames: Local<u64>,
 ) {
     let now = time.elapsed_secs_f64();
+    if shots.from.is_some() {
+        *frames += 1;
+    }
     if shots.from.is_none() {
         // a player waits for the host's game to arrive; a host waits for its window to settle
         let ready = shared.as_ref().is_none_or(|s| s.mirror.ready);
@@ -708,6 +712,10 @@ fn net_shots(
         .secs
         .max(shots.secs * shots.count as f64 / (shots.count + 1) as f64 + 1.0)
     {
+        // the window runs free while taking pictures, so this is the real frame rate
+        let line = format!("{:.1} fps over {t:.1} s of play", *frames as f64 / t.max(1e-3));
+        info!("{line}");
+        println!("{line}");
         exit.write(AppExit::Success);
     }
 }

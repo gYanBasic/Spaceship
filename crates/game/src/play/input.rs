@@ -241,7 +241,7 @@ fn place_line(to: &str) -> &'static str {
     match to {
         "deep" => "The deep room: walk the ramp down, or jump from stone to stone",
         "hall" => {
-            "The great hall: walk the bridge to the tower. V: the low camera (the mouse looks around); wheel: zoom far out"
+            "The great hall: down from the balcony, terrace by terrace, over the robots' bridge and into the vehicle. V: the low camera (the mouse looks around); wheel: zoom far out"
         }
         _ => "Back in the ship",
     }

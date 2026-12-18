@@ -1,5 +1,6 @@
 //! Places with ground at any height (src/deep.js, src/hall.js): their walkable solids, where a fighter starts, and,
 //! for the hall, the scenery as plain data for the view.
+pub mod bay;
 pub mod deep;
 pub mod hall;
 

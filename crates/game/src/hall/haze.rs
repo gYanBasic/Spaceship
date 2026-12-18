@@ -44,8 +44,37 @@ pub struct Haze {
     pub gain: Vec4,
     /// the way towards the sun (xyz), and how much the haze warms towards it (w)
     pub sun: Vec4,
-    /// the haze's colour lit by the sun
+    /// the haze's colour lit by the sun, and how bright its core is (w)
     pub warm: Vec4,
+    /// the core's centre (xyz) and its radius across (w); its radius up is in gain.w
+    pub core: Vec4,
+}
+
+/// The shape of the place's haze: where its bright core is, the heights its colour runs between, the way towards the
+/// sun. The places renderer sets it for the place it builds; every hazed camera follows it.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct HazeShape {
+    pub core: Vec4,
+    pub core_up: f32,
+    pub from: f32,
+    pub to: f32,
+    pub sun: Vec3,
+    /// how thick the haze is (see look::DENSITY)
+    pub density: f32,
+}
+
+impl Default for HazeShape {
+    /// The deep room's (and the old hall's): the core round the upright axis, just under the walkways' height.
+    fn default() -> Self {
+        HazeShape {
+            core: Vec4::new(0.0, -10.0, 0.0, 64.0),
+            core_up: 120.0,
+            from: super::look::FOG_FROM,
+            to: super::look::FOG_TO,
+            sun: super::SUN_FROM.normalize(),
+            density: super::look::DENSITY,
+        }
+    }
 }
 
 impl Haze {
@@ -55,15 +84,17 @@ impl Haze {
         let low = super::srgb(look::FOG_LOW);
         let high = super::srgb(look::FOG_HIGH);
         let warm = super::srgb(look::FOG_SUN);
-        let sun = super::SUN_FROM.normalize();
+        let shape = HazeShape::default();
+        let sun = shape.sun;
         Haze {
             world_from_clip: Mat4::IDENTITY,
             cam: Vec4::new(0.0, 0.0, 0.0, look::DENSITY),
             low: Vec4::new(low.red, low.green, low.blue, look::FOG_FROM),
             high: Vec4::new(high.red, high.green, high.blue, look::FOG_TO),
-            gain: Vec4::new(look::LIFT, look::LIFT, look::COVER, 0.0),
+            gain: Vec4::new(look::LIFT, look::LIFT, look::COVER, shape.core_up),
             sun: sun.extend(0.3),
             warm: Vec4::new(warm.red, warm.green, warm.blue, look::CORE),
+            core: shape.core,
         }
     }
 }
@@ -99,12 +130,18 @@ impl Plugin for HazePlugin {
 }
 
 /// The haze needs the camera's place and lens each frame, to find each pixel in the world.
-fn follow_camera(mut q: Query<(&Camera, &GlobalTransform, &mut Haze)>) {
+fn follow_camera(shape: Option<Res<HazeShape>>, mut q: Query<(&Camera, &GlobalTransform, &mut Haze)>) {
+    let shape = shape.map(|s| *s).unwrap_or_default();
     for (cam, gt, mut h) in &mut q {
+        h.core = shape.core;
+        h.gain.w = shape.core_up;
+        h.low.w = shape.from;
+        h.high.w = shape.to;
+        h.sun = shape.sun.extend(h.sun.w);
         let clip_from_view = cam.clip_from_view();
         h.world_from_clip = gt.to_matrix() * clip_from_view.inverse();
         let p = gt.translation();
-        h.cam = Vec4::new(p.x, p.y, p.z, h.cam.w);
+        h.cam = Vec4::new(p.x, p.y, p.z, shape.density);
     }
 }
 
