@@ -39,6 +39,30 @@ pub struct Haze {
     pub high: Vec4,
     /// x: brightness of the sky, y: brightness of the haze, z: how much it may cover (0 to 1)
     pub gain: Vec4,
+    /// the way towards the sun (xyz), and how much the haze warms towards it (w)
+    pub sun: Vec4,
+    /// the haze's colour lit by the sun
+    pub warm: Vec4,
+}
+
+impl Haze {
+    /// The hall's haze, as both the view and the reflections' capture see it.
+    pub fn hall() -> Haze {
+        use super::look;
+        let low = super::srgb(look::FOG_LOW);
+        let high = super::srgb(look::FOG_HIGH);
+        let warm = super::srgb(look::FOG_SUN);
+        let sun = super::SUN_FROM.normalize();
+        Haze {
+            world_from_clip: Mat4::IDENTITY,
+            cam: Vec4::new(0.0, 0.0, 0.0, look::DENSITY),
+            low: Vec4::new(low.red, low.green, low.blue, look::FOG_FROM),
+            high: Vec4::new(high.red, high.green, high.blue, look::FOG_TO),
+            gain: Vec4::new(look::LIFT, look::LIFT, look::COVER, 0.0),
+            sun: sun.extend(0.3),
+            warm: Vec4::new(warm.red, warm.green, warm.blue, look::CORE),
+        }
+    }
 }
 
 pub struct HazePlugin;

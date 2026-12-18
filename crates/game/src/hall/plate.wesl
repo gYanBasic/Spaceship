@@ -22,7 +22,7 @@ import bevy_pbr::render::{
 };
 
 struct Plate {
-    // 0: stretched shapes, 1: turned forms, 2: none (only the gradient off)
+    // 0: stretched shapes, 1: turned forms, 2: none, 3: metal floor plates (a broad variation of the tint)
     mode: u32,
     // how strong the plating is, 0 to 1
     strength: f32,
@@ -35,6 +35,15 @@ struct Plate {
 fn plating(in: VertexOutput, base: vec3<f32>) -> vec3<f32> {
     var c = base;
     var pg = 0.0;
+    if plate.mode == 3u {
+        // metal plates: a slow, broad variation of the tint across the floor, and of its hue from olive to khaki, so
+        // the floor is never one flat tone
+        let wp = in.world_position.xyz;
+        let n = 0.5 + 0.25 * (sin(wp.x * 0.11 + wp.z * 0.05) + sin(wp.z * 0.09 - wp.x * 0.04 + 1.3));
+        let m = 0.5 + 0.25 * (sin(wp.x * 0.031 - wp.z * 0.023 + 0.7) + sin(wp.z * 0.027 + wp.x * 0.019 + 2.1));
+        let hue = mix(vec3(0.9, 1.0, 0.78), vec3(1.07, 1.0, 0.95), m);
+        return base * hue * mix(0.86, 1.1, n);
+    }
 @if(VERTEX_UVS_A) {
     if plate.mode == 1u {
         let wp = in.world_position.xyz;

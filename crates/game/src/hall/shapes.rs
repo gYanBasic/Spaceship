@@ -240,9 +240,25 @@ fn prow() -> Geo {
     g
 }
 
-/// Every stretched shape, one unit across.
+/// A thin upright blade: the lens stood on edge, its outline in x and y, its thickness in z (a quarter turn about x).
+fn fin(n: usize) -> Geo {
+    let mut g = prism(&lens_outline(n), 1.0);
+    let turn = |v: Vec3| Vec3::new(v.x, -v.z, v.y);
+    for p in &mut g.pos {
+        *p = turn(*p);
+    }
+    for n in &mut g.nrm {
+        *n = turn(*n);
+    }
+    g
+}
+
+/// Every stretched shape, one unit across, at three levels of detail: the curved ones are drawn with fewer points
+/// when the piece is small, as nobody sees the difference and the hall has many thousand small pieces.
 pub struct Shapes {
     geos: Vec<(Shape, Geo)>,
+    mid: Vec<(Shape, Geo)>,
+    low: Vec<(Shape, Geo)>,
     /// a thin rod needs fewer sides than a great column
     rod: Geo,
 }
@@ -255,22 +271,39 @@ impl Default for Shapes {
 
 impl Shapes {
     pub fn new() -> Self {
-        let geos = vec![
-            (Shape::Box, cube()),
-            (Shape::Cyl, column(0.5, 0.5, 32)),
-            (Shape::Cone, column(0.0, 0.5, 32)),
-            (Shape::Lens, prism(&lens_outline(28), 1.0)),
-            (Shape::Drop, prism(&drop_outline(28), 1.0)),
-            (Shape::Keel, prism(&lens_outline(28), 0.3)),
-            (Shape::Prow, prow()),
-        ];
+        let set = |n: usize, round: usize| {
+            vec![
+                (Shape::Box, cube()),
+                (Shape::Cyl, column(0.5, 0.5, round)),
+                (Shape::Cone, column(0.0, 0.5, round)),
+                (Shape::Lens, prism(&lens_outline(n), 1.0)),
+                (Shape::Drop, prism(&drop_outline(n), 1.0)),
+                (Shape::Keel, prism(&lens_outline(n), 0.3)),
+                (Shape::Prow, prow()),
+                (Shape::Fin, fin(n)),
+                (Shape::Tile, cube()),
+            ]
+        };
         Shapes {
-            geos,
+            geos: set(28, 32),
+            mid: set(14, 20),
+            low: set(7, 12),
             rod: column(0.5, 0.5, 10),
         }
     }
     pub fn get(&self, s: Shape) -> &Geo {
         &self.geos.iter().find(|(k, _)| *k == s).unwrap().1
+    }
+    /// the shape drawn finely enough for a piece of this size (its largest width in metres)
+    pub fn sized(&self, s: Shape, size: f32) -> &Geo {
+        let set = if size < 7.0 {
+            &self.low
+        } else if size < 30.0 {
+            &self.mid
+        } else {
+            &self.geos
+        };
+        &set.iter().find(|(k, _)| *k == s).unwrap().1
     }
 }
 
@@ -326,23 +359,93 @@ impl Batch {
         self.idx.extend(geo.idx.iter().map(|i| i + base));
     }
 
+    /// A floor plate: a thin box whose top edges are bevelled by a couple of centimetres whatever its size, so every
+    /// plate's edge catches the light. Its underside is never seen and is left out.
+    pub fn tile(&mut self, c: Vec3, h: Vec3, q: Quat, col: [f32; 4]) {
+        let b = 0.02f32.min(h.x * 0.4).min(h.z * 0.4).min(h.y * 1.2);
+        let mut g = Geo::default();
+        let (x0, z0, y0, y1) = (h.x - b, h.z - b, h.y - b, -h.y);
+        g.flat(
+            &[
+                Vec3::new(-x0, h.y, -z0),
+                Vec3::new(x0, h.y, -z0),
+                Vec3::new(x0, h.y, z0),
+                Vec3::new(-x0, h.y, z0),
+            ],
+            Vec3::Y,
+        );
+        for (dir, ex, ez) in [
+            (Vec3::X, Vec3::Z, h.z),
+            (Vec3::NEG_X, Vec3::Z, h.z),
+            (Vec3::Z, Vec3::X, h.x),
+            (Vec3::NEG_Z, Vec3::X, h.x),
+        ] {
+            let out = dir * dir.abs().dot(h);
+            let inn = dir * (dir.abs().dot(h) - b);
+            let e_in = ex * (ez - b);
+            let e_out = ex * ez;
+            g.flat(
+                &[
+                    inn - e_in + Vec3::Y * h.y,
+                    inn + e_in + Vec3::Y * h.y,
+                    out + e_out + Vec3::Y * y0,
+                    out - e_out + Vec3::Y * y0,
+                ],
+                (dir + Vec3::Y).normalize(),
+            );
+            g.flat(
+                &[
+                    out - e_out + Vec3::Y * y0,
+                    out + e_out + Vec3::Y * y0,
+                    out + e_out + Vec3::Y * y1,
+                    out - e_out + Vec3::Y * y1,
+                ],
+                dir,
+            );
+        }
+        let base = self.pos.len() as u32;
+        // a faint gradient along the plate, and its bevelled edges darker, so each plate reads on its own
+        for (p, n) in g.pos.iter().zip(&g.nrm) {
+            self.pos.push((c + q * *p).to_array());
+            self.nrm.push((q * *n).to_array());
+            let k = (1.0 + 0.06 * p.x / h.x.max(1e-6)) * if p.y < h.y - 1e-6 { 0.72 } else { 1.0 };
+            self.col.push([col[0] * k, col[1] * k, col[2] * k, col[3]]);
+            self.uv.push([0.0, p.y / h.y.max(1e-6) * 0.5]);
+        }
+        self.idx.extend(g.idx.iter().map(|i| i + base));
+    }
+
     pub fn add_piece(&mut self, shapes: &Shapes, b: &Piece, col: [f32; 4]) {
+        if b.shape == Shape::Tile {
+            self.tile(v3(b.c), v3(b.h), quat(b.q), col);
+            return;
+        }
         let thin = b.shape == Shape::Cyl && b.h[0].max(b.h[2]) < 0.2;
-        let geo = if thin { &shapes.rod } else { shapes.get(b.shape) };
+        let size = 2.0 * b.h[0].max(b.h[2]).max(if b.shape == Shape::Fin { b.h[1] } else { 0.0 }) as f32;
+        let geo = if thin { &shapes.rod } else { shapes.sized(b.shape, size) };
         self.piece(geo, v3(b.c), v3(b.h), quat(b.q), col);
     }
 
     /// A cross-section turned round an upright axis (three.js LatheGeometry: x = r sin(phi), z = r cos(phi)), its
     /// normals smooth across the profile as three.js makes them.
     pub fn lathe(&mut self, l: &Lathe, col: [f32; 4]) {
-        let pts: Vec<Vec2> = l.pts.iter().map(|p| Vec2::new(p[0] as f32, p[1] as f32)).collect();
+        let mut pts: Vec<Vec2> = l.pts.iter().map(|p| Vec2::new(p[0] as f32, p[1] as f32)).collect();
+        // a line of light, or any fine line, needs no bevels: its four corners will do
+        let lo = pts.iter().fold(Vec2::splat(f32::MAX), |m, p| m.min(*p));
+        let hi = pts.iter().fold(Vec2::splat(f32::MIN), |m, p| m.max(*p));
+        let fine = (hi - lo).min_element() < 0.15;
+        if pts.len() > 5 && pts.first() == pts.last() && (l.kind.lit() || fine) {
+            // each corner twice, so the normals stay sharp at the corners (a zero-length segment between them)
+            let (c1, c3) = (Vec2::new(hi.x, lo.y), Vec2::new(lo.x, hi.y));
+            pts = vec![lo, c1, c1, hi, hi, c3, c3, lo];
+        }
         let rmax = pts.iter().fold(0.0f32, |m, p| m.max(p.x));
         let (phi0, len) = match l.arc {
             Some([a, b]) => (a as f32, b as f32),
             None => (0.0, 2.0 * PI),
         };
         // segments: fine enough that the chord stays short on the great wall, never coarse on small rings
-        let full = ((rmax * 1.25).ceil() as usize).clamp(64, 360);
+        let full = ((rmax * 0.8).ceil() as usize).clamp(64, 300);
         let seg = ((full as f32 * len / (2.0 * PI)).ceil() as usize).max(8);
         // the profile's normals (r, y), as three.js: each segment's normal (dy, -dx), averaged at shared points
         let m = pts.len();

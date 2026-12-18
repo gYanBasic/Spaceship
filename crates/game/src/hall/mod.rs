@@ -31,47 +31,54 @@ pub mod look {
     pub const LIFT: f32 = 0.92 / 0.6;
     /// three.js light intensities times 1000 are Bevy's lux and candela at EV100 9.7 (exposure 1/1000), less the lift
     pub const EV100: f32 = 9.7 - 0.6165;
-    /// fog and sky: pale lavender-white, as in #49
-    pub const HAZE: u32 = 0xb9b5c8;
-    pub const DENSITY: f32 = 0.0033;
-    /// structure: mid grey with a little violet, darker than the haze so it reads against it
-    pub const STRUCT: u32 = 0x6c6a78;
+    /// how thick the haze is, as one over the distance it takes to rise (it rises with the cube of the distance, so
+    /// dark forms keep their value to ~200 m at the walkways' height and then fade, and the far wall is a pale layer)
+    pub const DENSITY: f32 = 0.0024;
+    /// how much of a far form the haze may cover at most, so the farthest wall still shows faintly
+    pub const COVER: f32 = 0.95;
+    /// structure: olive-black slate; the large forms of #49 are near-black against the bright haze
+    pub const STRUCT: u32 = 0x46453d;
     /// its darker parts
-    pub const SHADE: u32 = 0x4c4a58;
+    pub const SHADE: u32 = 0x3a3932;
     /// the tower, the big hulls, keels: near black, the strong shapes of #49
-    pub const DARK: u32 = 0x15161f;
-    /// the hulls' lighter decks: dark slate with a little blue
-    pub const HULL: u32 = 0x2a2c3c;
-    /// platform tops: khaki grey, the warm tint #49 has on its decks
-    pub const DECK: u32 = 0x6f6b55;
-    /// the walkways
-    pub const WALK: u32 = 0x6a6872;
-    /// thin plates and rails of polished metal: they take their colour from what they mirror
-    pub const BLADE: u32 = 0x5d5c6c;
+    pub const DARK: u32 = 0x2a2a22;
+    /// the hulls' alternate floors and the wall's ribs: olive-black, a shade lighter
+    pub const HULL: u32 = 0x302f28;
+    /// platform tops and floor plates: khaki, the warm tint #49 has on its decks
+    pub const DECK: u32 = 0x726d56;
+    /// the walkways' base, seen in the joints between the plates
+    pub const WALK: u32 = 0x28271f;
+    /// thin plates, lips and rails of polished metal: they take their colour from what they mirror
+    pub const BLADE: u32 = 0xa4a2b4;
     /// great curved panes, nearly clear
     pub const GLASS: u32 = 0xdcdbe8;
     /// lights: brighter than white, so they bloom
     pub const GLOW: [f32; 3] = [1.9, 2.1, 2.3];
     /// AHIMSA's side lights
     pub const GREEN: [f32; 3] = [0.5, 2.4, 1.1];
-    /// haze that changes with height: dusky low down, bright high up
-    pub const FOG_LOW: u32 = 0x5d5a72;
-    pub const FOG_HIGH: u32 = 0xe4e0ee;
-    pub const FOG_FROM: f32 = -160.0;
-    pub const FOG_TO: f32 = 140.0;
+    /// haze that changes with height: lavender low down, lavender-white high up
+    pub const FOG_LOW: u32 = 0x857bba;
+    pub const FOG_HIGH: u32 = 0xcfc8ec;
+    pub const FOG_FROM: f32 = -170.0;
+    pub const FOG_TO: f32 = 120.0;
+    /// the haze lit by the sun: warm khaki-white towards it
+    pub const FOG_SUN: u32 = 0xf2ead2;
+    /// how strongly the haze is blown to white in its core behind and round the tower
+    pub const CORE: f32 = 0.65;
 }
 
-/// How each kind takes light: perceptual roughness, metalness. Satin, not mirror: the hall shows in them softly,
-/// blurred, as in #49 (src/hallview.js SURF; its third number, the strength of reflections, is the reflectance here).
+/// How each kind takes light: perceptual roughness, metalness, strength of reflections. Satin, not mirror: the large
+/// forms are dark lacquer (little metal), so they stay near-black face on and show the bright haze as a soft sheen
+/// where they turn away (the matte reflections of #49); only the thin blades and rails are polished metal.
 fn surf(k: Kind) -> (f32, f32, f32) {
     match k {
-        Kind::Struct => (0.42, 0.45, 0.8),
-        Kind::Shade => (0.38, 0.55, 0.8),
-        Kind::Dark => (0.3, 0.75, 0.9),
-        Kind::Hull => (0.32, 0.7, 0.9),
-        Kind::Deck => (0.34, 0.5, 0.9),
-        Kind::Walk => (0.2, 0.7, 1.1),
-        Kind::Blade => (0.12, 0.95, 1.2),
+        Kind::Struct => (0.42, 0.05, 1.4),
+        Kind::Shade => (0.38, 0.05, 1.3),
+        Kind::Dark => (0.38, 0.05, 1.3),
+        Kind::Hull => (0.4, 0.05, 1.3),
+        Kind::Deck => (0.45, 0.3, 1.0),
+        Kind::Walk => (0.4, 0.1, 1.2),
+        Kind::Blade => (0.16, 0.95, 1.2),
         _ => (0.5, 0.0, 0.5),
     }
 }
@@ -107,7 +114,7 @@ pub struct Plate {
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct PlateSettings {
-    /// 0: stretched shapes, 1: turned forms, 2: none
+    /// 0: stretched shapes, 1: turned forms, 2: none, 3: metal floor plates
     pub mode: u32,
     pub strength: f32,
     pub _a: f32,
@@ -204,7 +211,10 @@ pub fn make_mats(plates: &mut Assets<PlateMaterial>, std: &mut Assets<StandardMa
                 opaque_render_method: OpaqueRendererMethod::Deferred,
                 ..default()
             };
-            let mode = if k == Kind::Blade {
+            // the floor plates are real plates, so they need no drawn plating; nor do the polished blades
+            let mode = if k == Kind::Deck {
+                3
+            } else if k == Kind::Blade {
                 2
             } else if w {
                 1
@@ -287,12 +297,14 @@ fn spawn_hall(commands: &mut Commands, meshes: &mut Assets<Mesh>, images: &mut A
             .or_default()
             .add_piece(&shapes, b, colour(b.kind, b.tone as f32));
     }
-    // the walkways the fighter stands on, from the simulation's own solids (the ring is drawn turned)
+    // the walkways the fighter stands on, from the simulation's own solids (the ring is drawn turned): their base, a
+    // little under their tops, which the scene's plates fill up flush
     for s in hall::solids() {
         if ["terrace", "pier", "bridge", "balcony", "step"].contains(&s.kind) {
+            let sink = hall::FLUSH / 2.0;
             let p = hall::Piece {
-                c: s.c,
-                h: s.h,
+                c: [s.c[0], s.c[1] - sink, s.c[2]],
+                h: [s.h[0], s.h[1] - sink, s.h[2]],
                 q: s.q,
                 kind: Kind::Walk,
                 tone: 1.0,
@@ -307,7 +319,7 @@ fn spawn_hall(commands: &mut Commands, meshes: &mut Assets<Mesh>, images: &mut A
     // the turned shapes, merged into one mesh per kind
     let mut whole: BTreeMap<Kind, Batch> = BTreeMap::new();
     for l in &scene.lathes {
-        whole.entry(l.kind).or_default().lathe(l, colour(l.kind, 1.0));
+        whole.entry(l.kind).or_default().lathe(l, colour(l.kind, l.tone as f32));
     }
     let mut tris = 0;
     // the wall and roof cast no shadow, so the sun reaches the whole hall as the haze's light does in #49
@@ -353,14 +365,15 @@ fn spawn_hall(commands: &mut Commands, meshes: &mut Assets<Mesh>, images: &mut A
         b.piece(shapes.get(s), Vec3::ZERO, Vec3::splat(0.5), Quat::IDENTITY, col);
         b.mesh()
     };
-    let body = meshes.add(unit(Shape::Lens, colour(Kind::Dark, 1.0)));
-    let pod = meshes.add(unit(Shape::Cyl, colour(Kind::Shade, 1.0)));
-    let lamp = meshes.add(unit(Shape::Box, [2.2, 2.2, 2.4, 1.0]));
+    // pale satin bodies with a violet eye, as the drones of #49, so they read against the dark forms and the haze
+    let body = meshes.add(unit(Shape::Lens, [0.5, 0.5, 0.55, 1.0]));
+    let pod = meshes.add(unit(Shape::Cyl, [0.3, 0.3, 0.34, 1.0]));
+    let lamp = meshes.add(unit(Shape::Box, [1.6, 0.9, 3.2, 1.0]));
     for (i, _) in scene.drones.iter().enumerate() {
         let parts: [(Handle<Mesh>, MeshMaterial, Vec3, Vec3, f32, bool); 4] = [
             (
                 body.clone(),
-                MeshMaterial::Plate(mats.part[&Kind::Dark].clone()),
+                MeshMaterial::Plate(mats.part[&Kind::Struct].clone()),
                 Vec3::ZERO,
                 Vec3::new(1.8, 0.6, 1.0),
                 0.0,
@@ -368,7 +381,7 @@ fn spawn_hall(commands: &mut Commands, meshes: &mut Assets<Mesh>, images: &mut A
             ),
             (
                 pod.clone(),
-                MeshMaterial::Plate(mats.part[&Kind::Shade].clone()),
+                MeshMaterial::Plate(mats.part[&Kind::Struct].clone()),
                 Vec3::new(0.0, -0.1, 0.65),
                 Vec3::new(0.5, 1.2, 0.5),
                 -1.0,
@@ -376,7 +389,7 @@ fn spawn_hall(commands: &mut Commands, meshes: &mut Assets<Mesh>, images: &mut A
             ),
             (
                 pod.clone(),
-                MeshMaterial::Plate(mats.part[&Kind::Shade].clone()),
+                MeshMaterial::Plate(mats.part[&Kind::Struct].clone()),
                 Vec3::new(0.0, -0.1, 0.65),
                 Vec3::new(0.5, 1.2, 0.5),
                 1.0,
@@ -432,7 +445,7 @@ fn spawn_hall(commands: &mut Commands, meshes: &mut Assets<Mesh>, images: &mut A
             shadow_maps_enabled: off.on("shadows"),
             ..default()
         },
-        Transform::from_xyz(-17.0, 26.0, 7.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_translation(SUN_FROM).looking_at(Vec3::ZERO, Vec3::Y),
         CascadeShadowConfigBuilder {
             num_cascades: 3,
             minimum_distance: 0.5,
@@ -451,6 +464,9 @@ fn spawn_hall(commands: &mut Commands, meshes: &mut Assets<Mesh>, images: &mut A
     );
 }
 
+/// Where the sun stands, seen from the middle of the hall (only its direction counts).
+pub const SUN_FROM: Vec3 = Vec3::new(-17.0, 26.0, 7.0);
+
 /// The box of fog the shafts are drawn in: round the tower, from the roof down into the depths.
 const SHAFT_BOX: (Vec3, Vec3) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(240.0, 330.0, 240.0));
 /// How far above its top each shaft's light stands, so the light spreads little down the shaft.
@@ -465,7 +481,7 @@ pub fn view_layers() -> RenderLayers {
 
 fn spawn_shafts(commands: &mut Commands, images: &mut Assets<Image>, shafts: &[hall::Shaft]) {
     let (centre, size) = SHAFT_BOX;
-    let res = UVec3::new(96, 160, 96);
+    let res = UVec3::new(192, 160, 192);
     // each shaft: its top, its axis downwards, its length, its half widths across (in the shaft's own x and z) and
     // how strongly it shows
     struct Beam {
@@ -498,7 +514,7 @@ fn spawn_shafts(commands: &mut Commands, images: &mut Assets<Image>, shafts: &[h
             }
         })
         .collect();
-    // the density: soft at the edges, strongest near the top, fading out towards the bottom (as the JS's shafts fade)
+    // the density: soft at the edges, fading in below the opening and out towards the bottom
     let mut data = vec![0u8; (res.x * res.y * res.z) as usize];
     for k in 0..res.z {
         for j in 0..res.y {
@@ -514,7 +530,8 @@ fn spawn_shafts(commands: &mut Commands, images: &mut Assets<Image>, shafts: &[h
                     let r = p - b.top - b.down * t;
                     let e = ((r.dot(b.x) / b.hx).powi(2) + (r.dot(b.z) / b.hz).powi(2)).sqrt();
                     let edge = 1.0 - smoothstep(0.55, 1.15, e);
-                    let fall = smoothstep(0.0, 0.85, 1.0 - t / b.len);
+                    // in soft from the opening, even down most of its length, fading out low down
+                    let fall = smoothstep(0.0, 0.08, t / b.len) * smoothstep(0.0, 0.5, 1.0 - t / b.len);
                     d += edge * fall * b.alpha / 0.08;
                 }
                 data[(i + j * res.x + k * res.x * res.y) as usize] = (d.min(1.0) * 255.0) as u8;
@@ -540,7 +557,7 @@ fn spawn_shafts(commands: &mut Commands, images: &mut Assets<Image>, shafts: &[h
             scattering: 0.5,
             scattering_asymmetry: 0.4,
             fog_color: Color::srgb(0.96, 0.95, 1.0),
-            light_intensity: 18.0,
+            light_intensity: 28.0,
             ..default()
         },
         Transform::from_translation(centre).with_scale(size),
@@ -553,7 +570,7 @@ fn spawn_shafts(commands: &mut Commands, images: &mut Assets<Image>, shafts: &[h
         let w = b.hx.max(b.hz);
         let angle = (w * 1.3 / SHAFT_LAMP).atan();
         // lux where the shaft begins, as a luminous intensity, as lumens (Bevy's spot lights take lumens over 4 pi)
-        let lux = 9000.0 * b.alpha / 0.08;
+        let lux = 6500.0 * b.alpha / 0.08;
         let lumens = lux * SHAFT_LAMP * SHAFT_LAMP * 4.0 * std::f32::consts::PI;
         commands.spawn((
             SpotLight {

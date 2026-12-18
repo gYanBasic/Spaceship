@@ -143,7 +143,6 @@ fn spawn_faces(
         capture.done = true;
         return;
     };
-    let low = super::srgb(look::FOG_LOW);
     let high = super::srgb(look::FOG_HIGH);
     for face in 0..6 {
         let mut img = Image::new_target_texture(FACE, FACE, TextureFormat::Rgba16Float, None);
@@ -186,16 +185,7 @@ fn spawn_faces(
                     ..default()
                 },
             ))
-            .insert((
-                Haze {
-                    world_from_clip: Mat4::IDENTITY,
-                    cam: Vec4::new(0.0, 0.0, 0.0, look::DENSITY),
-                    low: Vec4::new(low.red, low.green, low.blue, look::FOG_FROM),
-                    high: Vec4::new(high.red, high.green, high.blue, look::FOG_TO),
-                    gain: Vec4::new(super::look::LIFT, super::look::LIFT, 1.0, 0.0),
-                },
-                FaceCamera,
-            ));
+            .insert((Haze::hall(), FaceCamera));
     }
 }
 

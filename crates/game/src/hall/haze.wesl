@@ -12,6 +12,34 @@ struct Haze {
     high: vec4<f32>,
     // x: brightness of the sky, y: brightness of the haze, z: how far it may cover (0 to 1)
     gain: vec4<f32>,
+    // the way towards the sun, and how much the haze warms towards it
+    sun: vec4<f32>,
+    // the haze's colour lit by the sun, and how bright the core of light round the tower is
+    warm: vec4<f32>,
+}
+
+// the bright core of the haze, as in #49, blown white behind and round the central tower: how close the ray from the
+// camera over the vector d passes to the hall's upright axis, and at what height
+fn core(cam: vec3<f32>, d: vec3<f32>) -> f32 {
+    let dd = max(dot(d.xz, d.xz), 1e-4);
+    let t = clamp(-dot(cam.xz, d.xz) / dd, 0.0, 1.0);
+    let q = cam.xz + d.xz * t;
+    let y = cam.y + d.y * t;
+    let r = 64.0;
+    let up = (y + 10.0) / 120.0;
+    return exp(-dot(q, q) / (r * r)) * exp(-up * up) * haze.warm.w;
+}
+
+// the haze's colour, brightened towards white in the core
+fn lift(c: vec3<f32>, k: f32) -> vec3<f32> {
+    return mix(c, vec3(0.93, 0.9, 1.0) * 2.1, k);
+}
+
+// the haze's colour seen along dir at height y: the height gradient, warmed towards the sun
+fn tint(dir: vec3<f32>, k: f32) -> vec3<f32> {
+    let c = mix(haze.low.rgb, haze.high.rgb, k);
+    let s = pow(max(dot(dir, haze.sun.xyz), 0.0), 3.0) * haze.sun.w;
+    return mix(c, haze.warm.rgb, s * (0.4 + 0.6 * k));
 }
 
 @group(0) @binding(0) var screen: texture_2d<f32>;
@@ -30,14 +58,16 @@ fn fragment(@builtin(position) frag: vec4<f32>, @location(0) uv: vec2<f32>) -> @
         let n = haze.world_from_clip * vec4(ndc, 1.0, 1.0);
         let dir = normalize(n.xyz / n.w - cam);
         let k = smoothstep(-0.35, 0.45, dir.y);
-        return vec4(mix(haze.low.rgb, haze.high.rgb, k) * haze.gain.x, col.a);
+        return vec4(lift(tint(dir, k) * haze.gain.x, core(cam, dir * 700.0)), col.a);
     }
     let w = haze.world_from_clip * vec4(ndc, d, 1.0);
     let wp = w.xyz / w.w;
     let dist = length(wp - cam);
     let hh = smoothstep(haze.low.w, haze.high.w, wp.y);
-    let dd = haze.cam.w * mix(1.35, 0.8, hh) * dist;
-    let f = (1.0 - exp(-dd * dd)) * haze.gain.z;
-    let fog = mix(haze.low.rgb, haze.high.rgb, hh) * haze.gain.y;
+    // the haze rises with the cube of the distance: dark forms keep their value well out, then fade quickly into
+    // the bright haze, so the hall falls into distinct planes; it is thicker low down, thinner high up
+    let dd = haze.cam.w * mix(1.6, 0.85, hh) * dist;
+    let f = (1.0 - exp(-dd * dd * dd)) * haze.gain.z;
+    let fog = lift(tint((wp - cam) / dist, hh) * haze.gain.y, core(cam, wp - cam));
     return vec4(mix(col.rgb, fog, f), col.a);
 }
