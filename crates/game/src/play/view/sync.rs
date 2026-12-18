@@ -1,16 +1,24 @@
 //! The one place the view reads the game: every frame `read` copies what is to be drawn out of the `Sim` into `Seen`,
-//! plain data in Bevy's own types, and every other view system draws from `Seen` alone. A shared game's page will
-//! fill the same `Seen` from a network `Mirror` (sim/src/net.rs) instead: only this file changes.
+//! plain data in Bevy's own types, and every other view system draws from `Seen` alone. A player in someone else's
+//! game fills the same `Seen` from the network `Mirror` (sim/src/net.rs, kept in `net::Shared`) instead, each thing
+//! drawn between the host's last two messages by `Mirror::a` (main.js `show`, view.draw(sim, a)).
 //!
 //! It also copies this frame's sim events (`Game::events`, which play/mod.rs fills after each step) into
 //! `Seen::events`, once: a frame with no step (paused, or not owed a step yet) hands out none, so nothing reacts twice.
+//! On a player's window net.rs puts the host's events there instead, each once.
+//!
+//! Keys: from the sim, a part's key is its `PartId` and a robot is its `MobId`; from the mirror, a part's key is its
+//! id on the wire (the host's `Part::id`) and a robot is its `Mob::id` (as `MobId`, so play::input marks it the same
+//! way). Both are stable for a whole game.
 use bevy::prelude::*;
 use sim::Event;
 use sim::core::{DT, Owner};
 use sim::math::{Q4, V3};
+use sim::net::{MFighter, Mirror, intern};
 use sim::voxels::Grid;
 use std::collections::HashMap;
 
+use crate::net::Shared;
 use crate::play::Game;
 
 pub fn v3(v: V3) -> Vec3 {
@@ -183,6 +191,8 @@ pub struct Memory {
     versions: HashMap<u32, u32>,
     /// the sim's clock last frame: a reset starts the clock again, and a frame where it did not move had no steps
     last_time: f64,
+    /// from a mirror: each part's cube count when it was first seen (the mirror does not carry `Part::start`)
+    start: HashMap<u32, usize>,
 }
 
 /// The stretch of a weapon that can touch things, at p, q (the sim's `blade`, for any fighter rather than the bound
@@ -213,12 +223,28 @@ fn frame_of(parts: &sim::core::Named) -> Frame {
     }
 }
 
-/// Reads the sim into `Seen` (runs first in `Play::Sync`).
-pub fn read(time: Res<Time>, game: Res<Game>, mut seen: ResMut<Seen>, mut mem: Local<Memory>) {
-    let g = &*game;
+/// Reads the game into `Seen` (runs first in `Play::Sync`): the local sim, or on a player's window the host's game as
+/// the mirror has it.
+pub fn read(
+    time: Res<Time>,
+    game: Res<Game>,
+    shared: Option<Res<Shared>>,
+    mut seen: ResMut<Seen>,
+    mut mem: Local<Memory>,
+) {
     let real = time.delta_secs().min(0.05);
+    match shared.as_deref() {
+        Some(sh) => from_mirror(&sh.mirror, &game.events, real, &mut seen, &mut mem),
+        None => {
+            let alpha = (game.owed / DT).clamp(0.0, 1.0) as f32;
+            from_sim(&game, alpha, real, &mut seen, &mut mem);
+        }
+    }
+}
+
+/// The sim into `Seen`, each thing `alpha` of the way from where it was at the start of the step to where it is.
+pub fn from_sim(g: &Game, alpha: f32, real: f32, seen: &mut Seen, mem: &mut Memory) {
     let s = &g.sim;
-    let alpha = (g.owed / DT).clamp(0.0, 1.0) as f32;
     // Game::events holds the last steps' events until the next step: only a frame whose clock moved has new ones
     let stepped = s.time != mem.last_time;
     seen.reset = !seen.ready || s.time < mem.last_time;
@@ -360,6 +386,169 @@ pub fn read(time: Res<Time>, game: Res<Game>, mut seen: ResMut<Seen>, mut mem: L
     if stepped {
         seen.events.extend(g.events.iter().cloned());
     }
+}
+
+/// A fighter's frame from the parts the mirror lists for it.
+fn frame_named(parts: &[(String, u32)]) -> Frame {
+    let k = |n: &str| parts.iter().find(|(r, _)| r == n).map(|&(_, id)| id);
+    Frame {
+        head: k("head"),
+        torso: k("torso"),
+        uarm: [k("uarmL"), k("uarmR")],
+        farm: [k("farmL"), k("farmR")],
+    }
+}
+
+/// The host's game as the mirror has it into `Seen`: each thing `m.a` of the way between the host's last two
+/// messages (main.js `show`). `events`: the host's events not yet handed out (net.rs puts them in `Game::events`).
+pub fn from_mirror(m: &Mirror, events: &[Event], real: f32, seen: &mut Seen, mem: &mut Memory) {
+    let alpha = m.a as f32;
+    // nothing to draw until the host's first message
+    if !m.ready {
+        seen.ready = false;
+        seen.parts.clear();
+        seen.fresh.clear();
+        seen.crew.clear();
+        seen.mobs.clear();
+        seen.bolts.clear();
+        seen.mines.clear();
+        seen.events.clear();
+        return;
+    }
+    // the host's clock went back: a new game there (a reset), so drop everything drawn for the old one
+    seen.reset = !seen.ready || m.t1 < mem.last_time;
+    if seen.reset {
+        mem.versions.clear();
+        mem.start.clear();
+    }
+    mem.last_time = m.t1;
+    seen.ready = true;
+    seen.time = m.time;
+    seen.alpha = alpha;
+    seen.real = real;
+    // the player's page drew with real time (view.draw(sim, a, real, real))
+    seen.dt = real;
+    seen.map.clone_from(&m.map_name);
+    seen.heat = m.cfg.heat;
+    seen.me = m.me;
+
+    seen.parts.clear();
+    seen.fresh.clear();
+    let mut live = HashMap::with_capacity(m.parts.len());
+    for p in m.iter() {
+        let key = p.id;
+        live.insert(key, p.version);
+        let start = *mem.start.entry(key).or_insert(p.grid.count);
+        if mem.versions.get(&key) != Some(&p.version) {
+            seen.fresh.push(Fresh {
+                key,
+                owner: p.owner,
+                role: p.role.clone(),
+                start,
+                grid: p.grid.clone(),
+            });
+        }
+        seen.parts.push(SeenPart {
+            key,
+            owner: p.owner,
+            version: p.version,
+            p: lerp(p.pp, p.p, alpha),
+            q: slerp(p.pq, p.q, alpha),
+            mob: p.z,
+            whole: match p.z {
+                Some(z) => m
+                    .mob_map
+                    .get(&z)
+                    .is_some_and(|r| r.alive && r.parts.iter().any(|(k, id)| *k == p.role && *id == p.id)),
+                None => !p.limb || p.attached,
+            },
+        });
+    }
+    mem.start.retain(|k, _| live.contains_key(k));
+    mem.versions = live;
+
+    seen.crew.clear();
+    for c in &m.crew {
+        let f: &MFighter = &c.f;
+        let arm = sim::arms::arm_named(&f.arm).unwrap_or("sword");
+        let wp = lerp(c.s.pp, c.s.p, alpha);
+        let wq = slerp(c.s.pq, c.s.q, alpha);
+        seen.crew.push(SeenFighter {
+            i: c.i,
+            arm,
+            mode: intern(&f.mode),
+            t: f.t,
+            load: f.load,
+            up: f.up,
+            rise: f.rise,
+            alert: f.threat,
+            facing: f.facing,
+            over: f.over,
+            pos: lerp(f.ppos, f.pos, alpha),
+            gy: f.gy,
+            air: f.air,
+            beam: if f.mode == "beam" {
+                f.beam.as_ref().map(|b| (v3(b.b), b.r as f32))
+            } else {
+                None
+            },
+            wp,
+            wq,
+            blade: blade_of(arm, wp, wq),
+            striking: f.striking,
+            shield: SeenShield {
+                p: lerp(f.sh.pp, f.sh.p, alpha),
+                q: slerp(f.sh.pq, f.sh.q, alpha),
+                up: f.sh.up,
+            },
+            frame: frame_named(&f.parts),
+        });
+    }
+
+    let g = &m.monster;
+    let body = g.body.and_then(|b| m.part(b));
+    let (at, to) = match body {
+        Some(b) if !g.alive => (lerp(b.pp, b.p, alpha), b.p),
+        _ => (lerp(g.ppos, g.pos, alpha), g.pos),
+    };
+    seen.giant = SeenGiant { alive: g.alive, at };
+    seen.see_giant = match (&m.map, m.crew.get(m.me)) {
+        (Some(map), Some(c)) => map.clear(c.f.pos, to, 0.0, None),
+        _ => true,
+    };
+
+    seen.mobs.clear();
+    for z in m.listed() {
+        seen.mobs.push(SeenMob {
+            alive: z.alive,
+            eye: z.eye as f32,
+            frame: frame_named(&z.parts),
+        });
+    }
+
+    seen.bolts.clear();
+    for b in &m.bolts {
+        seen.bolts.push(SeenBolt {
+            by: b.by,
+            p: lerp(b.pp, b.p, alpha),
+            v: v3(b.v),
+            t: b.t as f32,
+        });
+    }
+    seen.mines.clear();
+    for mn in &m.mines {
+        seen.mines.push(SeenMine {
+            by: mn.by,
+            p: lerp(mn.pp, mn.p, alpha),
+            n: mn.n.map(v3),
+            t: mn.t as f32,
+            stuck: mn.ground,
+            fuse: mn.fuse as f32,
+        });
+    }
+
+    seen.events.clear();
+    seen.events.extend(events.iter().cloned());
 }
 
 /// Event values in Bevy's types.

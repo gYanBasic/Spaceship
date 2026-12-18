@@ -28,6 +28,7 @@ use sim::systems::Node;
 
 use super::ship::paint::{self, hex, hexn};
 use super::{Game, Play};
+use crate::net::{Live, Shared};
 
 /// One look per kind of flow. pattern: the pulse shape in the shader. gap: metres between pulses. speed: metres a
 /// second at full.
@@ -347,11 +348,10 @@ impl Plugin for OverlayPlugin {
 }
 
 /// Where a node stands: its machine's box, or its doorway. None if it has no place in the rooms.
-fn spot(game: &Game, id: &str) -> Option<Spot> {
-    let map = game.sim.map.as_ref()?;
-    let m = game
-        .sim
-        .machines
+fn spot(live: Live, id: &str) -> Option<Spot> {
+    let map = live.map()?;
+    let m = live
+        .machines()
         .iter()
         .find(|m| m.id == id)
         .or_else(|| map.machines.iter().find(|m| m.id == id));
@@ -478,13 +478,13 @@ fn ring_mesh(r: f64) -> Mesh {
 #[allow(clippy::too_many_arguments)]
 fn build(
     commands: &mut Commands,
-    game: &Game,
+    live: Live,
     o: &mut OverlayScene,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     flow_mats: &mut Assets<FlowMaterial>,
 ) {
-    let (Some(map), Some(sys)) = (game.sim.map.as_ref(), game.sim.systems.as_ref()) else {
+    let (Some(map), Some(sys)) = (live.map(), live.systems()) else {
         return;
     };
     let root = commands
@@ -534,7 +534,7 @@ fn build(
     }
     // markers for every node that stands somewhere
     for n in sys.nodes() {
-        let Some(s) = spot(game, &n.id) else { continue };
+        let Some(s) = spot(live, &n.id) else { continue };
         if n.kind == "scrap" {
             continue;
         }
@@ -609,6 +609,7 @@ fn draw(
     mut commands: Commands,
     time: Res<Time>,
     game: Res<Game>,
+    shared: Option<Res<Shared>>,
     flows: Res<Flows>,
     mut o: ResMut<OverlayScene>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -620,10 +621,11 @@ fn draw(
     cams: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
 ) {
     let dt = time.delta_secs_f64();
-    let name = game.sim.map.as_ref().map(|m| m.name.clone());
-    let have = name.is_some() && game.sim.systems.is_some();
+    let live = Live::of(&game, shared.as_deref());
+    let name = live.map().map(|m| m.name.clone());
+    let have = name.is_some() && live.systems().is_some();
     // a new ship, a reset (the clock went back) or the arena: build again
-    if !have || name != o.name || game.sim.time < o.seen {
+    if !have || name != o.name || live.time() < o.seen {
         if let Some(root) = o.root.take() {
             commands.entity(root).despawn();
         }
@@ -639,18 +641,11 @@ fn draw(
         (o.spark_mats, o.stripe_mats, o.ring_mat, o.cube, o.sphere, o.dice) = keep;
         o.name = name.clone();
         if have {
-            build(
-                &mut commands,
-                &game,
-                &mut o,
-                &mut meshes,
-                &mut materials,
-                &mut flow_mats,
-            );
+            build(&mut commands, live, &mut o, &mut meshes, &mut materials, &mut flow_mats);
         }
     }
-    o.seen = game.sim.time;
-    let (Some(map), Some(sys)) = (game.sim.map.as_ref(), game.sim.systems.as_ref()) else {
+    o.seen = live.time();
+    let (Some(map), Some(sys)) = (live.map(), live.systems()) else {
         return;
     };
     let o = &mut *o;

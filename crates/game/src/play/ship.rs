@@ -19,6 +19,7 @@ use bevy::prelude::*;
 use sim::map::{Room, ShipMap};
 
 use super::{Game, Play};
+use crate::net::{Live, Shared};
 
 pub mod paint;
 use paint::{Bx, Dice, MeshBuf, Rgb, hex, hexn, js_round, lerp, mul, scale};
@@ -266,11 +267,13 @@ pub fn camera_turn(cams: &Query<(&Camera, &GlobalTransform), With<Camera3d>>) ->
 fn build(
     mut commands: Commands,
     game: Res<Game>,
+    shared: Option<Res<Shared>>,
     mut scene: ResMut<ShipScene>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let name = game.sim.map.as_ref().map(|m| m.name.clone());
+    let live = Live::of(&game, shared.as_deref());
+    let name = live.map().map(|m| m.name.clone());
     if name == scene.name {
         return;
     }
@@ -279,7 +282,7 @@ fn build(
     }
     *scene = ShipScene::default();
     scene.name = name;
-    let Some(map) = game.sim.map.as_ref() else { return };
+    let Some(map) = live.map() else { return };
     let root = commands
         .spawn((Transform::IDENTITY, Visibility::Visible, Name::new("ship")))
         .id();
@@ -937,11 +940,13 @@ fn make_machines(
 fn light(
     time: Res<Time>,
     game: Res<Game>,
+    shared: Option<Res<Shared>>,
     mut scene: ResMut<ShipScene>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     scene.dim = false;
-    let (Some(map), Some(sys)) = (game.sim.map.as_ref(), game.sim.systems.as_ref()) else {
+    let live = Live::of(&game, shared.as_deref());
+    let (Some(map), Some(sys)) = (live.map(), live.systems()) else {
         return;
     };
     if scene.lv.len() != map.rooms.len() {
@@ -1053,13 +1058,15 @@ fn dust(
     mut commands: Commands,
     time: Res<Time>,
     game: Res<Game>,
+    shared: Option<Res<Shared>>,
     mut scene: ResMut<ShipScene>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut tf: Query<&mut Transform>,
     mut cube: Local<Option<Handle<Mesh>>>,
 ) {
-    let (Some(map), Some(sys), Some(root)) = (game.sim.map.as_ref(), game.sim.systems.as_ref(), scene.root) else {
+    let live = Live::of(&game, shared.as_deref());
+    let (Some(map), Some(sys), Some(root)) = (live.map(), live.systems(), scene.root) else {
         return;
     };
     let dt = time.delta_secs();
@@ -1167,15 +1174,17 @@ fn dust(
 fn cutaway(
     time: Res<Time>,
     game: Res<Game>,
+    shared: Option<Res<Shared>>,
     mut scene: ResMut<ShipScene>,
     mut meshes: ResMut<Assets<Mesh>>,
     cams: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
 ) {
-    let Some(map) = game.sim.map.as_ref() else { return };
+    let live = Live::of(&game, shared.as_deref());
+    let Some(map) = live.map() else { return };
     if scene.panels.is_empty() {
         return;
     }
-    let Some(me) = game.sim.crew.get(game.me).map(|c| c.f.pos) else {
+    let Some(me) = live.my_pos() else {
         return;
     };
     let turn = camera_turn(&cams).unwrap_or(0.62);

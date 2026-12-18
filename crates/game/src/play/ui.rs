@@ -4,14 +4,18 @@
 //! clash, tuning, new monster, reset), the tuning panel (Tab) writing straight into the sim's settings, and the legend
 //! of the ship's flows while the systems overlay is on (O).
 //! The same flat look as the page: bone buttons with ink text, ink when pressed, no rounding.
+//! In someone else's game (main.js with NET) the page reads the host's game from the mirror (`net::Live`): weapon,
+//! monster, new monster and reset go to the host as commands; the tuning sliders are shown but disabled (the host's
+//! settings rule a shared game), and the places are for one player.
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
 use sim::drive::hip;
 use sim::{Cfg, Event};
 
-use super::input::{self, Clock, GUNS, Lit, Pointer, arm_of, stroke_now};
+use super::input::{self, Clock, GUNS, Lit, Pointer};
 use super::overlay::{FLOWS, Flows, SHIELD_COLOR};
 use super::{Game, Play};
+use crate::net::{Live, NetInput, Shared};
 
 const BONE: egui::Color32 = egui::Color32::from_rgb(0xf3, 0xe9, 0xd2);
 const INK: egui::Color32 = egui::Color32::from_rgb(0x20, 0x22, 0x2e);
@@ -230,6 +234,8 @@ pub struct Story {
     last_at: f64,
     /// the real clock, set each frame
     pub now: f64,
+    /// how many of the host's lines have been told (in someone else's game)
+    pub heard: usize,
 }
 
 impl Story {
@@ -486,15 +492,24 @@ pub fn line_for(e: &Event, me: usize, arm: &str, held: f64) -> Option<String> {
 }
 
 /// The sim's events since the last frame, told as lines.
-fn tell(time: Res<Time<Real>>, game: Res<Game>, mut story: ResMut<Story>) {
+fn tell(time: Res<Time<Real>>, game: Res<Game>, shared: Option<Res<Shared>>, mut story: ResMut<Story>) {
     let now = time.elapsed_secs_f64();
     story.now = now;
     story.lines.retain(|(_, at)| now - at < 4.2);
-    let me = game.me;
-    let arm = arm_of(&game);
-    let held = game.sim.crew.get(me).map_or(0.0, |c| c.f.held);
+    // in someone else's game the host's events are in Game::events too (net.rs), and the rest is the mirror's
+    let live = Live::of(&game, shared.as_deref());
+    let me = live.me();
+    let arm = live.arm();
+    let held = live.held();
     let lines: Vec<String> = game.events.iter().filter_map(|e| line_for(e, me, arm, held)).collect();
-    let t = game.sim.time;
+    let t = live.time();
+    // what the host says (who you are, a full game)
+    if let Some(sh) = shared.as_deref() {
+        for l in &sh.said[story.heard.min(sh.said.len())..] {
+            story.say(l, t);
+        }
+        story.heard = sh.said.len();
+    }
     for l in lines {
         story.say(&l, t);
     }
@@ -581,6 +596,8 @@ fn page(
     mut life: ResMut<Life>,
     lit: Res<Lit>,
     time: Res<Time<Real>>,
+    shared: Option<Res<Shared>>,
+    mut net: Option<ResMut<NetInput>>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     style(ctx);
@@ -588,6 +605,23 @@ fn page(
     let now = time.elapsed_secs_f64();
     let screen = ctx.content_rect();
     let g = &mut *game;
+    let shared = shared.as_deref();
+    // in someone else's game: what the host's game holds, as the mirror has it
+    let joined = shared.is_some() && net.is_some();
+    let (alive, hp, full, arm, stroke, map_name, t, in_ship) = {
+        let live = Live::of(g, shared);
+        let (alive, hp, full) = live.giant();
+        (
+            alive,
+            hp,
+            full,
+            live.arm(),
+            live.stroke(),
+            live.map_name().to_string(),
+            live.time(),
+            live.map().is_some(),
+        )
+    };
     // ---- the lines, top left
     egui::Area::new(egui::Id::new("story"))
         .anchor(egui::Align2::LEFT_TOP, egui::vec2(24.0, 20.0))
@@ -612,14 +646,13 @@ fn page(
             }
         });
     // ---- the monster's health, top middle
-    let m = &g.sim.monster;
-    let hp = if m.full > 0.0 { (m.hp / m.full).max(0.0) } else { 0.0 };
+    let hp = if full > 0.0 { (hp / full).max(0.0) } else { 0.0 };
     life.shown = if hp > life.shown {
         hp
     } else {
         life.shown + (hp - life.shown) * (real * 3.0).min(1.0)
     };
-    if m.alive || life.shown >= 0.01 {
+    if alive || life.shown >= 0.01 {
         let w = 420f32.min(screen.width() * 0.34);
         let r = egui::Rect::from_min_size(egui::pos2(screen.center().x - w / 2.0, 24.0), egui::vec2(w, 16.0));
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("life")));
@@ -630,7 +663,6 @@ fn page(
         p.rect_filled(bar(hp.clamp(0.0, 1.0)), 0, VIOLET);
     }
     // ---- weapons and skills, bottom left
-    let arm = arm_of(g);
     let mut want_arm = None;
     egui::Area::new(egui::Id::new("arms"))
         .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(24.0, -70.0))
@@ -644,9 +676,12 @@ fn page(
             });
         });
     if let Some(k) = want_arm {
-        input::equip(g, k);
+        match net.as_deref_mut().filter(|_| joined) {
+            Some(n) => input::net::equip(n, k),
+            None => input::equip(g, k),
+        }
     }
-    let way = match stroke_now(g).as_str() {
+    let way = match stroke.as_str() {
         "across" => ", sideways",
         "down" => ", downward",
         _ => "",
@@ -704,6 +739,10 @@ fn page(
                 ui.horizontal(|ui| {
                     for (k, label) in FOES {
                         if button(ui, "", label, g.sim.cfg.foe == k) {
+                            // in someone else's game the host's setting changes too (main.js setFoe)
+                            if let Some(n) = net.as_deref_mut().filter(|_| joined) {
+                                input::net::foe(n, k);
+                            }
                             g.sim.cfg.foe = k.to_string();
                         }
                     }
@@ -719,7 +758,7 @@ fn page(
                 if button(ui, "O", "Systems", flows.on) {
                     act = Some("systems");
                 }
-                if button(ui, "K", "Places", g.sim.cfg.map != "ship") {
+                if button(ui, "K", "Places", map_name != "ship") {
                     act = Some("places");
                 }
                 if button(ui, "", "Slow the clash", clock.slow_clash) {
@@ -736,11 +775,21 @@ fn page(
                 }
             });
         });
+    if let Some(n) = net.as_deref_mut().filter(|_| joined) {
+        match act {
+            Some("places") => story.say("These places are for one player for now", t),
+            Some("respawn") => input::net::respawn(n),
+            Some("reset") => input::net::reset(n),
+            _ => {}
+        }
+        if matches!(act, Some("places" | "respawn" | "reset")) {
+            act = None;
+        }
+    }
     match act {
         Some("systems") => {
             flows.on = !flows.on;
-            if flows.on && g.sim.map.is_none() {
-                let t = g.sim.time;
+            if flows.on && !in_ship {
                 story.say("Systems show in the ship only", t);
             }
         }
@@ -782,7 +831,9 @@ fn page(
                                     ui.label((s.fmt)(v));
                                 });
                             });
-                            let r = ui.add(
+                            // the host's settings rule a shared game
+                            let r = ui.add_enabled(
+                                !joined,
                                 egui::Slider::new(&mut v, s.min..=s.max)
                                     .step_by(s.step)
                                     .show_value(false),
@@ -807,6 +858,14 @@ fn page(
                         }
                     });
             });
+        if let Some(n) = net.as_deref_mut().filter(|_| joined) {
+            // main.js: the defaults, then a reset, which in someone else's game is the host's
+            if defaults {
+                input::net::reset(n);
+            }
+            defaults = false;
+            fresh_now = false;
+        }
         if defaults {
             let (foe, map) = (g.sim.cfg.foe.clone(), g.sim.cfg.map.clone());
             g.sim.cfg = Cfg {

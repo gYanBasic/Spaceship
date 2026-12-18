@@ -1,6 +1,7 @@
 //! A shared game without the network: two players' fight is encoded every 4 steps and read back into a mirror, which
 //! must then hold the same parts, cubes and places as the real simulation. Also: how many bytes that takes.
-//! Ported from tools/checks/net.mjs.
+//! Ported from tools/checks/net.mjs. Then (Rust only) the same in the great hall, whose parts stand far past the 81.9 m
+//! the old wire format could carry: they must arrive where they are.
 use sim::drive::Driver;
 use sim::net::{Intent, Mirror, Seen, by_id, encode_state, read_intent};
 use sim::{Cfg, Event, Sim};
@@ -150,6 +151,58 @@ pub fn run() -> Result<(), String> {
     );
     if bad > 0 {
         return Err(format!("{bad} mismatches between the mirror and the simulation"));
+    }
+    hall()
+}
+
+/// The great hall: 240 m across, the giant's pen 420 m out. Every part must arrive within the wire's step, far ones
+/// too, and only the far ones pay for the wide form.
+fn hall() -> Result<(), String> {
+    let mut sim = Sim::new(Cfg {
+        players: 2,
+        map: "hall".into(),
+        ..Cfg::default()
+    });
+    let (mut seen, mut m) = (Seen::new(), Mirror::new());
+    const T: usize = 4;
+    let (mut bytes, mut msgs, mut worst, mut bad) = (0usize, 0usize, 0.0f64, 0);
+    for k in 0..T * 120 {
+        sim.step();
+        let ev: Vec<Event> = sim.events.drain(..).collect();
+        if k % 4 != 0 {
+            continue;
+        }
+        let buf = encode_state(&mut sim, 1, &mut seen, &ev);
+        bytes += buf.len();
+        msgs += 1;
+        m.apply(&buf)?;
+        m.events.clear();
+        for (_, p) in sim.parts.iter() {
+            let d = m.by_id.get(&p.id).map_or(f64::INFINITY, |q| q.p.distance_to(p.p));
+            worst = worst.max(d);
+            if d > 3e-3 {
+                bad += 1;
+            }
+        }
+    }
+    let far = sim
+        .parts
+        .iter()
+        .filter(|(_, p)| [p.p.x, p.p.y, p.p.z].iter().any(|v| v.abs() > 32767.0 / sim::net::POS))
+        .count();
+    let reach = sim.parts.iter().map(|(_, p)| p.p.length()).fold(0.0, f64::max);
+    println!(
+        "hall: {T} s, parts {} ({far} past 81.9 m, the farthest {} m out), worst {} mm, {} KB a message on average",
+        sim.parts.len(),
+        fixed(reach, 0),
+        fixed(worst * 1000.0, 2),
+        fixed(bytes as f64 / msgs as f64 / 1024.0, 2)
+    );
+    if far == 0 {
+        return Err("no part past 81.9 m: the hall check tests nothing".into());
+    }
+    if bad > 0 {
+        return Err(format!("{bad} far parts arrived in the wrong place"));
     }
     Ok(())
 }

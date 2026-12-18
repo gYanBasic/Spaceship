@@ -13,12 +13,18 @@
 //!
 //! Add `NetPlugin` with a `NetMode` resource. In Host mode, add it before `PlayPlugin` so it can make room for a
 //! second player (`Start` with fewer than 2 players gets 2). In Join mode the local `Game` is paused: what is drawn
-//! is the host's game, in `Shared::mirror`. What the player does reaches the host through `NetInput`: the input module
-//! fills it (until it does, what `Game::held[me]` holds is sent, without the parts it points at).
+//! is the host's game, in `Shared::mirror` (the view reads it in play::view::sync; the ship, its overlay and the page
+//! through `Live`), and the host's events are handed out through `Game::events`, each once, as the local steps' would
+//! be. What the player does reaches the host through `NetInput`: play::input fills it (until it does, what
+//! `Game::held[me]` holds is sent, without the parts it points at).
+//!
+//! `NetShots` (main.rs `--shots <dir>` with `--host` or `--join`): pictures of the window from the app itself, then
+//! exit, for test runs.
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
+use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy_renet::netcode::{
     ClientAuthentication, NetcodeClientPlugin, NetcodeClientTransport, NetcodeServerPlugin, NetcodeServerTransport,
     ServerAuthentication, ServerConfig,
@@ -26,7 +32,10 @@ use bevy_renet::netcode::{
 use bevy_renet::renet::{ChannelConfig, ClientId, ConnectionConfig, SendType};
 use bevy_renet::{RenetClient, RenetClientPlugin, RenetReceive, RenetServer, RenetServerPlugin};
 use sim::drive::Held;
+use sim::map::{Machine, ShipMap};
+use sim::math::V3;
 use sim::net::{Intent, Mirror, Seen, ToHost, by_id, command, encode_state, read_intent};
+use sim::systems::Systems;
 use sim::{Event, Sim};
 
 use crate::play::{Game, Play, Start};
@@ -118,6 +127,119 @@ pub fn resolve(addr: &str) -> Option<SocketAddr> {
         format!("{addr}:{PORT}")
     };
     with_port.to_socket_addrs().ok()?.next()
+}
+
+// ================================================================ what the window shows
+/// The game this window shows, read only: its own sim, or, for a player in someone else's game, the host's as the
+/// mirror has it. The ship's rooms, its overlay, its conduits and the page read the game through this, so they work
+/// the same on both (main.js did it by making `sim` a Mirror on a player's page).
+#[derive(Clone, Copy)]
+pub enum Live<'a> {
+    Sim(&'a Game),
+    Net(&'a Mirror),
+}
+
+impl<'a> Live<'a> {
+    /// The mirror when this window plays in someone else's game, else the local sim.
+    pub fn of(game: &'a Game, shared: Option<&'a Shared>) -> Live<'a> {
+        match shared {
+            Some(s) => Live::Net(&s.mirror),
+            None => Live::Sim(game),
+        }
+    }
+    /// A player in someone else's game.
+    pub fn joined(self) -> bool {
+        matches!(self, Live::Net(_))
+    }
+    pub fn map(self) -> Option<&'a ShipMap> {
+        match self {
+            Live::Sim(g) => g.sim.map.as_ref(),
+            Live::Net(m) => m.map.as_ref(),
+        }
+    }
+    pub fn systems(self) -> Option<&'a Systems> {
+        match self {
+            Live::Sim(g) => g.sim.systems.as_ref(),
+            Live::Net(m) => m.systems.as_ref(),
+        }
+    }
+    /// The ship's machines, in data order.
+    pub fn machines(self) -> &'a [Machine] {
+        match self {
+            Live::Sim(g) => &g.sim.machines,
+            Live::Net(m) => &m.machines,
+        }
+    }
+    /// The game's clock (on a player's window, between the host's last two messages).
+    pub fn time(self) -> f64 {
+        match self {
+            Live::Sim(g) => g.sim.time,
+            Live::Net(m) => m.time,
+        }
+    }
+    /// The crew member this window plays.
+    pub fn me(self) -> usize {
+        match self {
+            Live::Sim(g) => g.me,
+            Live::Net(m) => m.me,
+        }
+    }
+    /// arena | ship | deep | hall
+    pub fn map_name(self) -> &'a str {
+        match self {
+            Live::Sim(g) => &g.sim.cfg.map,
+            Live::Net(m) => &m.map_name,
+        }
+    }
+    /// Where the fighter this window plays stands.
+    pub fn my_pos(self) -> Option<V3> {
+        match self {
+            Live::Sim(g) => g.sim.crew.get(g.me).map(|c| c.f.pos),
+            Live::Net(m) => m.crew.get(m.me).map(|c| c.f.pos),
+        }
+    }
+    /// The weapon of the fighter this window plays.
+    pub fn arm(self) -> &'static str {
+        match self {
+            Live::Sim(g) => g.sim.crew.get(g.me).map_or("sword", |c| c.f.arm),
+            Live::Net(m) => m
+                .crew
+                .get(m.me)
+                .and_then(|c| sim::arms::arm_named(&c.f.arm))
+                .unwrap_or("sword"),
+        }
+    }
+    /// The stroke in force: the fighter's own, or the setting.
+    pub fn stroke(self) -> String {
+        match self {
+            Live::Sim(g) => g
+                .sim
+                .crew
+                .get(g.me)
+                .and_then(|c| c.f.stroke)
+                .map(str::to_string)
+                .unwrap_or_else(|| g.sim.cfg.stroke.clone()),
+            Live::Net(m) => m
+                .crew
+                .get(m.me)
+                .and_then(|c| c.f.stroke.clone())
+                .unwrap_or_else(|| m.cfg.stroke.clone()),
+        }
+    }
+    /// How firmly the fighter this window plays is held by robots (1: grabbed).
+    pub fn held(self) -> f64 {
+        match self {
+            Live::Sim(g) => g.sim.crew.get(g.me).map_or(0.0, |c| c.f.held),
+            Live::Net(m) => m.crew.get(m.me).map_or(0.0, |c| c.f.held),
+        }
+    }
+    /// The giant: whether it stands, its health and its full health.
+    pub fn giant(self) -> (bool, f64, f64) {
+        match self {
+            Live::Sim(g) => (g.sim.monster.alive, g.sim.monster.hp, g.sim.monster.full),
+            Live::Net(m) => (m.monster.alive, m.monster.hp, m.monster.full),
+        }
+    }
 }
 
 // ================================================================ host
@@ -510,6 +632,86 @@ fn pause_local(game: Option<ResMut<Game>>) {
     }
 }
 
+/// What happened in the host's game since the last frame, handed out as the local steps' events are: in
+/// `Game::events`, after the (paused) fixed steps have cleared it, so the view, the sound, the lines and the clock each
+/// see every event once.
+fn mirror_events(game: Option<ResMut<Game>>, mut shared: ResMut<Shared>) {
+    let Some(mut game) = game else { return };
+    let g = &mut *game;
+    g.events.clear();
+    g.events.append(&mut shared.mirror.events);
+}
+
+/// Pictures of the window for test runs (main.rs `--shots <dir>` with `--host` or `--join`): `count` of them spread
+/// over `secs` seconds of play (on a player's window, counted from the host's first message), then the app exits.
+#[derive(Resource, Clone, Debug)]
+pub struct NetShots {
+    pub dir: std::path::PathBuf,
+    pub secs: f64,
+    pub count: usize,
+    /// when play began (real seconds), and how many pictures are taken
+    pub from: Option<f64>,
+    pub taken: usize,
+}
+
+impl NetShots {
+    pub fn new(dir: std::path::PathBuf, secs: f64) -> NetShots {
+        NetShots {
+            dir,
+            secs,
+            count: 4,
+            from: None,
+            taken: 0,
+        }
+    }
+}
+
+fn net_shots(
+    mut commands: Commands,
+    mut shots: ResMut<NetShots>,
+    mode: Res<NetMode>,
+    shared: Option<Res<Shared>>,
+    time: Res<Time<Real>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let now = time.elapsed_secs_f64();
+    if shots.from.is_none() {
+        // a player waits for the host's game to arrive; a host waits for its window to settle
+        let ready = shared.as_ref().is_none_or(|s| s.mirror.ready);
+        if !ready || now < 1.0 {
+            return;
+        }
+        shots.from = Some(now);
+    }
+    let t = now - shots.from.unwrap_or(now);
+    if shots.taken < shots.count {
+        let at = shots.secs * (shots.taken + 1) as f64 / (shots.count + 1) as f64;
+        if t < at {
+            return;
+        }
+        let who = match &*mode {
+            NetMode::Join { .. } => "join",
+            NetMode::Host { .. } => "host",
+            NetMode::Solo => "solo",
+        };
+        let map = shared
+            .as_ref()
+            .map_or(String::new(), |s| format!("-{}", s.mirror.map_name));
+        let path = shots.dir.join(format!("{who}{map}-{}.png", shots.taken + 1));
+        info!("picture {}", path.display());
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+        shots.taken += 1;
+        return;
+    }
+    // a second for the last picture to be written
+    if t >= shots
+        .secs
+        .max(shots.secs * shots.count as f64 / (shots.count + 1) as f64 + 1.0)
+    {
+        exit.write(AppExit::Success);
+    }
+}
+
 // ================================================================ the plugin
 pub struct NetPlugin;
 
@@ -517,6 +719,9 @@ impl Plugin for NetPlugin {
     fn build(&self, app: &mut App) {
         let mode = app.world().get_resource::<NetMode>().cloned().unwrap_or_default();
         app.insert_resource(mode.clone());
+        if app.world().contains_resource::<NetShots>() {
+            app.add_systems(Last, net_shots);
+        }
         match mode {
             NetMode::Solo => {}
             NetMode::Host { port } => {
@@ -560,6 +765,7 @@ impl Plugin for NetPlugin {
                             .after(Play::Input)
                             .before(Play::Step),
                     )
+                    .add_systems(Update, mirror_events.after(Play::Step).before(Play::Sync))
                     .add_systems(Last, client_retry);
             }
         }
