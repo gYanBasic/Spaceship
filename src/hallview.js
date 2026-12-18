@@ -63,31 +63,54 @@ const FOG = {
   from: -160,
   to: 140,
 };
-// a soft gradient over each piece, darker towards its underside, as light falls from above: smooth forms read as
-// shaded rather than flat. Only for the stretched shapes, whose own height runs from -0.5 to 0.5.
-const GRAD = `diffuseColor.rgb *= mix(0.62, 1.06, smoothstep(-0.5, 0.5, vUY));`;
-function heightFog(m, grad = false) {
+// the surface of each piece: a soft gradient, darker towards its underside as light falls from above, and faint
+// plating in one direction only (no grid): strips along the length of a top, bands round a side, upright strips
+// round a turned form, each strip a slightly different shade with a fine seam, fading out with distance before the
+// seams could flicker. Stretched shapes measure in their own metres; turned forms by the arc round the axis.
+const PLATE = `
+  float pw = 1.0;
+  float pc = 0.0;
+  #ifdef HALL_WHOLE
+    pc = atan(vWP.z, vWP.x) * length(vWP.xz);
+    pw = 1.7;
+  #else
+    vec3 an = abs(vLN);
+    if (an.y > 0.7) { pc = vLP.z; pw = 1.1; } else { pc = vLP.y; pw = 0.6; }
+    diffuseColor.rgb *= mix(0.62, 1.06, smoothstep(-0.5, 0.5, vUY));
+  #endif
+  float pg = pc / pw;
+  float pf = fract(pg);
+  float pd = fwidth(pg);
+  float pfar = smoothstep(0.05, 0.3, pd);
+  float pseam = (1.0 - smoothstep(0.0, 0.035 + pd, min(pf, 1.0 - pf))) * (1.0 - pfar);
+  float ptone = fract(sin(floor(pg) * 12.9898 + 4.1) * 43758.5453);
+  diffuseColor.rgb *= mix(1.0, mix(0.9, 1.07, ptone), 1.0 - pfar * 0.7) * (1.0 - 0.3 * pseam);
+`;
+// plate: 'part' for the stretched shapes, 'whole' for turned forms, false for neither (lights, glass)
+function heightFog(m, plate = false) {
   m.onBeforeCompile = sh => {
     sh.uniforms.uFogLow = { value: FOG.low };
     sh.uniforms.uFogHigh = { value: FOG.high };
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying float vWY; varying float vUY;')
-      .replace(
-        '#include <project_vertex>',
-        `#include <project_vertex>
+    if (plate === 'whole') sh.defines = { ...(sh.defines || {}), HALL_WHOLE: '' };
+    const vary = 'varying float vWY; varying float vUY; varying vec3 vLP; varying vec3 vLN; varying vec3 vWP;';
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\n' + vary).replace(
+      '#include <project_vertex>',
+      `#include <project_vertex>
         vec4 wy = vec4(transformed, 1.0);
+        vec3 isc = vec3(1.0);
         #ifdef USE_INSTANCING
           wy = instanceMatrix * wy;
+          isc = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
         #endif
-        vWY = (modelMatrix * wy).y;
-        vUY = position.y;`,
-      );
+        vWP = (modelMatrix * wy).xyz;
+        vWY = vWP.y;
+        vUY = position.y;
+        vLP = position * isc;
+        vLN = normal;`,
+    );
     sh.fragmentShader = sh.fragmentShader
-      .replace(
-        '#include <common>',
-        '#include <common>\nvarying float vWY; varying float vUY; uniform vec3 uFogLow; uniform vec3 uFogHigh;',
-      )
-      .replace('#include <color_fragment>', '#include <color_fragment>\n' + (grad ? GRAD : ''))
+      .replace('#include <common>', '#include <common>\n' + vary + ' uniform vec3 uFogLow; uniform vec3 uFogHigh;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\n' + (plate ? PLATE : ''))
       .replace(
         '#include <fog_fragment>',
         `#ifdef USE_FOG
@@ -98,7 +121,7 @@ function heightFog(m, grad = false) {
         #endif`,
       );
   };
-  m.customProgramCacheKey = () => 'hallfog' + (grad ? 'g' : '');
+  m.customProgramCacheKey = () => 'hallfog' + (plate || '');
   return m;
 }
 
@@ -180,7 +203,7 @@ export class HallView {
               envMapIntensity,
               side: whole ? THREE.DoubleSide : THREE.FrontSide,
             }),
-            !whole,
+            kind === 'blade' ? false : whole ? 'whole' : 'part',
           ),
         );
       },
@@ -191,7 +214,7 @@ export class HallView {
     const lists = {};
     for (const b of scene3.boxes) (lists[b.kind + ' ' + (b.shape || 'box')] ||= []).push(b);
     // the walkways the fighter stands on, from the simulation's own solids (the ring is drawn turned, in src/hall.js)
-    lists['walk box'] = solids.filter(s => ['terrace', 'bridge', 'balcony', 'step'].includes(s.kind));
+    lists['walk box'] = solids.filter(s => ['terrace', 'pier', 'bridge', 'balcony', 'step'].includes(s.kind));
     for (const [key, list] of Object.entries(lists)) {
       const [kind, shape] = key.split(' '),
         mesh = new THREE.InstancedMesh(geos[shape], mat(kind), list.length),
