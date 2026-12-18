@@ -15,6 +15,10 @@ pub enum Kind {
     Wall,
     /// the roof: dark, casts no shadow, hidden in the plan
     Roof,
+    /// the launch bore's coils, beyond the wall: dark, hidden in the plan
+    Bore,
+    /// the bore's lit coil rings: emissive, hidden in the plan
+    BoreGlow,
     /// the floor of the void far below
     Floor,
     /// secondary masses: mid grey
@@ -41,6 +45,8 @@ pub struct Layout {
     pub start_eye: Option<Vec3>,
     pub wide: (Vec3, Vec3),
     pub refv: (Vec3, Vec3),
+    /// the ref view's vertical field of view, degrees
+    pub ref_fov: f32,
     /// plan: centre, which way is up in the image, and how many metres the image is tall
     pub plan: (Vec3, Vec3, f32),
     /// where the sun stands (only the direction counts)
@@ -300,6 +306,7 @@ pub fn canyon() -> Layout {
         start_to: Vec3::new(-46.0, 42.0, 104.0),
         wide: (Vec3::new(-56.0, 136.0, 240.0), Vec3::new(50.0, 0.0, -90.0)),
         refv: (Vec3::new(-20.0, 55.0, 8.0), Vec3::new(88.0, 0.0, -98.0)),
+        ref_fov: 55.0,
         plan: (Vec3::new(60.0, 0.0, -60.0), Vec3::NEG_X, 470.0),
         sun: Vec3::new(-0.7, 1.0, 0.35),
         notes: String::new(),
@@ -417,6 +424,7 @@ pub fn bowl() -> Layout {
         start_to: ell(160.0, 0.62, 10.0),
         wide: (ell(93.0, 0.95, 165.0), Vec3::new(20.0, -30.0, -50.0)),
         refv: (ell(146.0, 0.66, 93.6), Vec3::new(62.0, 10.0, -50.0)),
+        ref_fov: 55.0,
         plan: (Vec3::new(0.0, 0.0, -25.0), Vec3::NEG_Z, 430.0),
         sun: Vec3::new(-0.6, 1.0, 0.45),
         notes: String::new(),
@@ -564,6 +572,7 @@ pub fn cascade() -> Layout {
         start_to: Vec3::new(-70.0, 50.0, -10.0),
         wide: (Vec3::new(20.0, 125.0, 268.0), Vec3::new(-60.0, -25.0, -60.0)),
         refv: (Vec3::new(160.0, 7.6, 104.0), Vec3::new(-110.0, 25.0, 0.0)),
+        ref_fov: 55.0,
         plan: (Vec3::new(10.0, 0.0, -25.0), Vec3::NEG_X, 400.0),
         sun: Vec3::new(0.75, 1.0, -0.25),
         notes: String::new(),

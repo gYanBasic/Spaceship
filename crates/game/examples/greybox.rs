@@ -128,6 +128,7 @@ fn setup(
             Kind::Dom => satin(0.035, 0.42),
             Kind::Wall => satin(0.34, 0.75),
             Kind::Roof => satin(0.28, 0.8),
+            Kind::Bore => satin(0.04, 0.5),
             Kind::Floor => satin(0.16, 0.9),
             Kind::Mid => satin(0.16, 0.55),
             Kind::Deck => satin(0.80, 0.55),
@@ -140,7 +141,7 @@ fn setup(
                 ..satin(0.008, 0.9)
             },
             Kind::Frame => satin(0.07, 0.6),
-            Kind::Glow => StandardMaterial {
+            Kind::Glow | Kind::BoreGlow => StandardMaterial {
                 base_color: Color::srgb(0.92, 0.88, 1.0),
                 emissive: LinearRgba::rgb(9.0, 8.0, 14.0),
                 unlit: true,
@@ -150,10 +151,10 @@ fn setup(
             },
         };
         let mut e = commands.spawn((Mesh3d(meshes.add(tris.mesh())), MeshMaterial3d(mats.add(mat))));
-        if matches!(kind, Kind::Wall | Kind::Roof | Kind::Floor | Kind::Glow | Kind::Frame) {
+        if matches!(kind, Kind::Wall | Kind::Roof | Kind::Floor | Kind::Glow | Kind::BoreGlow | Kind::Frame) {
             e.insert(NotShadowCaster);
         }
-        if matches!(kind, Kind::Roof | Kind::Frame) {
+        if matches!(kind, Kind::Roof | Kind::Frame | Kind::Bore | Kind::BoreGlow) {
             e.insert(Roof);
         }
     }
@@ -277,7 +278,7 @@ fn views(l: &Layout) -> Vec<(&'static str, (Transform, Projection, bool))> {
                 true,
             ),
         ),
-        ("ref", (Transform::from_translation(l.refv.0).looking_at(l.refv.1, Vec3::Y), persp(55.0), false)),
+        ("ref", (Transform::from_translation(l.refv.0).looking_at(l.refv.1, Vec3::Y), persp(l.ref_fov), false)),
     ]
 }
 
