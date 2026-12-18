@@ -4,6 +4,7 @@
 //! a failure of that check, and the others still run.
 //!
 //! To add a check: put `pub fn run() -> Result<(), String>` in src/<name>.rs, add `mod <name>;` and one line to CHECKS.
+mod arms;
 mod boot;
 mod face;
 mod giant;
@@ -12,6 +13,7 @@ mod idle;
 mod mobwalk;
 mod pack;
 mod robots;
+mod mines;
 mod same;
 
 type Check = fn() -> Result<(), String>;
@@ -31,6 +33,16 @@ const CHECKS: &[(&str, Check, &str)] = &[
     ("robots", robots::run, "a minute against six robots: kills per minute by weapon and skill"),
     ("pack", pack::run, "six awake robots and a fighter who does not fight back"),
     ("mobwalk", mobwalk::run, "six robots woken around a still fighter: do they come, and what do they do"),
+    (
+        "arms",
+        arms::run,
+        "each weapon: time to kill, what it does, what the killing blow leaves",
+    ),
+    (
+        "mines",
+        mines::run,
+        "sticky mines: sticking, the blast's push, chains, E, the fighter's safety",
+    ),
 ];
 
 fn main() {

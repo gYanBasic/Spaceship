@@ -203,14 +203,8 @@ impl MobHow {
 
 /// The plane of the giant's killing cut, as finishMobs gets it: from where, along e, its normal n, which side the
 /// halves go, and its reach R.
-#[derive(Clone, Copy, Debug)]
-pub struct Plane {
-    pub from: V3,
-    pub e: V3,
-    pub n: V3,
-    pub side: V3,
-    pub r: f64,
-}
+/// A killing cut's plane: the weapons' own (src/arms.js), shared.
+pub use crate::arms::Plane;
 
 /// A robot coming in to swipe, as the fighter sees it (JS mobThreat's object; `seg.rb` is `rb`).
 #[derive(Clone, Copy, Debug)]
@@ -1422,7 +1416,7 @@ impl Sim {
             let had = self.parts.every().len();
             for (_, p) in pmap.iter() {
                 if self.parts[p].p.distance_to(c) < self.parts[p].rad + r {
-                    self.shatter_stand_in(p, c, r, &seeds, dir);
+                    self.shatter(p, c, r, &seeds, dir);
                 }
             }
             let fresh: Vec<PartId> = self
@@ -1767,7 +1761,7 @@ impl Sim {
                     if part.p.distance_to(c) > part.rad + 0.3 {
                         continue;
                     }
-                    at = self.touch_stand_in(p, c, 0.3);
+                    at = self.touch(p, c, 0.3);
                     if at.is_some() {
                         break;
                     }
@@ -2111,147 +2105,6 @@ impl Sim {
         }
     }
 
-    // ================================================================ STAND-INs from arms.js
-    // STAND-IN until arms.rs lands `touch`: the same rule, ported here so the mallet can find robots. Then call
-    // self.touch(p, c, r) and delete this.
-    /// The middle of a part's cubes within R of the world point c, in the world; None if none.
-    pub fn touch_stand_in(&self, p: PartId, c: V3, r: f64) -> Option<V3> {
-        let part = &self.parts[p];
-        let g = &part.grid;
-        let l = (c - part.p).apply_quaternion(part.q.invert()) / V;
-        let k = (r / V).ceil() as i64;
-        let xx = (l.x + g.ox).floor() as i64;
-        let yy = (l.y + g.oy).floor() as i64;
-        let ww = (l.z + g.oz).floor() as i64;
-        let mut sum = V3::ZERO;
-        let mut n = 0;
-        for z in ww - k..=ww + k {
-            for y in yy - k..=yy + k {
-                for x in xx - k..=xx + k {
-                    if g.seen(x, y, z) != 0 && (x - xx).pow(2) + (y - yy).pow(2) + (z - ww).pow(2) <= k * k {
-                        sum += V3::new(g.lx(x as f64), g.ly(y as f64), g.lz(z as f64));
-                        n += 1;
-                    }
-                }
-            }
-        }
-        if n > 0 { Some(part.world(sum / n as f64)) } else { None }
-    }
-    // STAND-IN until arms.rs lands `shatter`: arms.js `shatter` as it applies to a robot's part (apart() only bumps a
-    // robot part's version). Then call self.shatter(p, c, r, seeds, dir) and delete this.
-    /// Break what lies within r of c into chunks, one per seed, thrown along dir.
-    pub fn shatter_stand_in(&mut self, p: PartId, c: V3, r: f64, seeds: &[V3], dir: V3) {
-        let mut label;
-        let mut n = vec![0usize; seeds.len()];
-        let mut chips: Vec<(usize, usize, usize, V3)> = Vec::new();
-        let mut any = false;
-        {
-            let part = &self.parts[p];
-            let g = &part.grid;
-            label = vec![-1i16; g.mat.len()];
-            g.each(|x, y, z, _, i| {
-                let w = part.world(V3::new(g.lx(x as f64), g.ly(y as f64), g.lz(z as f64)));
-                let d = w.distance_to(c);
-                if d > r * (0.86 + (((x * 7) ^ (y * 13) ^ (z * 5)) % 9) as f64 * 0.03) {
-                    return;
-                }
-                let (mut a, mut b, mut k) = (1e9, 1e9, 0);
-                for (j, s) in seeds.iter().enumerate() {
-                    let q = s.distance_to_sq(w);
-                    if q < a {
-                        b = a;
-                        a = q;
-                        k = j;
-                    } else if q < b {
-                        b = q;
-                    }
-                }
-                any = true;
-                if b.sqrt() - a.sqrt() < 0.05 {
-                    chips.push((x, y, z, w));
-                } else {
-                    label[i] = k as i16;
-                    n[k] += 1;
-                }
-            });
-        }
-        if !any {
-            return;
-        }
-        let v = self.vel_of(p);
-        let mut out = Vec::new();
-        for (k, &nk) in n.iter().enumerate() {
-            if nk == 0 {
-                continue;
-            }
-            if nk < 14 || self.parts.len() > 130 {
-                let part = &self.parts[p];
-                let g = &part.grid;
-                g.each(|x, y, z, _, i| {
-                    if label[i] == k as i16 {
-                        chips.push((
-                            x,
-                            y,
-                            z,
-                            part.world(V3::new(g.lx(x as f64), g.ly(y as f64), g.lz(z as f64))),
-                        ));
-                    }
-                });
-                continue;
-            }
-            let g = self.parts[p].grid.extract(&label, k as i16).crop();
-            out.push(g);
-        }
-        for gr in out {
-            let (pos, q, pp, pq) = {
-                let s = &self.parts[p];
-                (s.p, s.q, s.pp, s.pq)
-            };
-            let id = self.parts.make(gr, Owner::D, "shard");
-            {
-                let np = &mut self.parts[id];
-                np.p = pos;
-                np.q = q;
-                np.pp = pp;
-                np.pq = pq;
-            }
-            let mid = self.parts[id].mid();
-            let off = mid - c;
-            let r1 = self.random();
-            let r2 = self.random();
-            let r3 = self.random();
-            let vel =
-                v.l.add_scaled(dir, 5.0 + r1 * 7.0)
-                    .add_scaled(off.normalize(), 2.0 + r2 * 2.0)
-                    + V3::new(0.0, 1.0 + r3 * 3.0, 0.0);
-            let ang = rand3(self).scale(14.0);
-            let rb = self.body_for(id, GROUP::DEBRIS, GROUP::GROUND | GROUP::RAG, Some(vel), Some(ang));
-            self.parts[id].rb = Some(rb);
-            self.world.bodies[rb].enable_ccd(true);
-            self.parts.add(id);
-        }
-        {
-            let g = &mut self.parts[p].grid;
-            for &(x, y, z, _) in &chips {
-                g.set(x, y, z, 0);
-            }
-        }
-        if !chips.is_empty() {
-            let rust = self.parts[p].z.is_some();
-            let pts: Vec<V3> = chips.iter().map(|c| c.3).collect();
-            self.emit("chips", ev!["pts" => pts, "dir" => dir, "s" => 8.0, "rust" => rust]);
-        }
-        if self.parts[p].grid.count == 0 && p != self.monster.body {
-            if self.parts[p].limb.is_some() {
-                let what = self.what_is(p);
-                self.drop(p, &what);
-            } else {
-                self.drop_part(p);
-            }
-        } else {
-            self.parts[p].version += 1; // apart(): a robot's parts settle elsewhere, but must still be redrawn
-        }
-    }
 }
 
 /// The index of the first biggest size (JS sizes.indexOf(Math.max(...sizes))).
