@@ -1,44 +1,8 @@
 //! tools/checks/hug.mjs: stand pressed against the monster and hold left click: does each attack stay one clean sweep?
 //! Then one dodge. Prints only, as the JS did (no thresholds); HANDOFF's last result: 1.2 swings per second, full
 //! sweeps, no disarms.
-use sim::core::Owner;
-use sim::math::{V3, Z, clamp, wrap, yaw_dir, yaw_of};
+use sim::math::{V3, Z, wrap, yaw_of};
 use sim::{Cfg, Sim};
-
-/// STAND-IN until fighter.rs lands `room_ahead` (fighter.js roomAhead); then call `s.room_ahead()` instead. Clear
-/// distance from the fighter's middle to the nearest piece of monster in front or beside. Ported here as the JS has it,
-/// with robots left out (this check has none).
-fn room_ahead(s: &Sim) -> f64 {
-    let f = s.f();
-    let u = yaw_dir(f.aim_yaw);
-    let mut best: f64 = 9.0;
-    for (_, p) in s.parts.iter() {
-        if p.z.is_some() || p.owner != Owner::M || (p.limb.is_some() && !p.attached) {
-            continue;
-        }
-        if p.p.distance_to(f.pos) > p.rad + 4.0 {
-            continue;
-        }
-        let inv = p.q.invert();
-        for h in [0.7, 1.4] {
-            let at = f.pos.set_y(f.air + h);
-            let l = (at - p.p).apply_quaternion(inv);
-            let (half, mid) = (p.b.half, p.b.mid);
-            let near = V3::new(
-                clamp(l.x, mid[0] - half[0], mid[0] + half[0]),
-                clamp(l.y, mid[1] - half[1], mid[1] + half[1]),
-                clamp(l.z, mid[2] - half[2], mid[2] + half[2]),
-            );
-            let d = p.world(near) - at;
-            let high = d.y.abs();
-            let dist = d.set_y(0.0).length();
-            if high < 0.5 && (dist < 0.2 || d.dot(u) > dist * -0.05) {
-                best = best.min(dist);
-            }
-        }
-    }
-    best
-}
 
 pub fn run() -> Result<(), String> {
     for (name, push) in [("standing close", false), ("walking into it", true)] {
@@ -64,7 +28,7 @@ pub fn run() -> Result<(), String> {
             for _ in 0..i * 5 {
                 s.step();
             }
-            let d0 = room_ahead(&s);
+            let d0 = s.room_ahead();
             let mut first = false;
             let mut mode = "";
             let mut prev: Option<f64> = None;
@@ -114,7 +78,7 @@ pub fn run() -> Result<(), String> {
                     arcs.push(f64::abs(arc) * 57.3);
                     if !first {
                         first = true;
-                        gaps.push((d0, room_ahead(&s)));
+                        gaps.push((d0, s.room_ahead()));
                     }
                     swings += 1;
                     arc = 0.0;

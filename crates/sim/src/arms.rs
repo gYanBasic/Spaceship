@@ -4,9 +4,8 @@
 //! a hole straight through), carving cubes out and what falls apart after, a ray through cubes (cast) and the bore it
 //! burns, the gun (shoot, bolts, the beam) and the mallet (its pass, pound, bounce).
 //!
-//! What it calls in files other agents own (fighter.rs `quake`, mobs.rs `finish_mobs`, `shot_mob`, `hurt_mob`,
-//! `scorch_mob`, `pound_mobs`, `knock_mob`, ship.rs `owner_of`, `hit_machine`, `beam_machine`, `blast_machines`) comes
-//! through the `StandIn` trait at the bottom until those land.
+//! What it calls in ship.rs (`owner_of`, `hit_machine`, `beam_machine`, `blast_machines`) comes through the `StandIn`
+//! trait at the bottom until that lands.
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
@@ -1294,23 +1293,19 @@ MobHow { kind: "pierce", at: h.p, dir: d, n: None, part: Some(q), size: 0.3 },
 }
 
 // ================================================================ stand-ins
-/// STAND-IN until fighter.rs, mobs.rs and ship.rs land these (JS fighter.js `quake`; zombies.js `finishMobs`,
-/// `shotMob`, `hurtMob`, `scorchMob`, `poundMobs`, `knockMob`; ship.js `ownerOf`, `hitMachine`, `beamMachine`,
-/// `blastMachines`). It is a trait so that the real methods take over by themselves: Rust picks an inherent
+/// STAND-IN until ship.rs lands these (JS ship.js `ownerOf`, `hitMachine`, `beamMachine`, `blastMachines`). It is a trait so that the real methods take over by themselves: Rust picks an inherent
 /// `impl Sim` method before a trait method of the same name. Once all of them exist, delete this trait and its
 /// impl (and the `use crate::arms::StandIn` in mines.rs). If a real one takes other arguments, the call sites here and
 /// in mines.rs will not compile: change them to match.
 ///
 /// `hurt_mob` takes the part that was hit apart from `How` (JS `how.part`), as How has no such field.
 pub(crate) trait StandIn {
-    fn quake(&mut self, at: V3, scale: f64);
     fn owner_of(&self, bx: Option<&Box3>) -> Option<String>;
     fn hit_machine(&mut self, id: &str, amount: f64, at: V3, how: &str);
     fn beam_machine(&mut self, id: &str, amount: f64, at: V3);
     fn blast_machines(&mut self, at: V3);
 }
 impl StandIn for Sim {
-    fn quake(&mut self, _at: V3, _scale: f64) {}
     /// A solid box hit by a ray: whose it is, if anyone's (ship.box_owner is already filled in by the ship).
     fn owner_of(&self, bx: Option<&Box3>) -> Option<String> {
         let bx = bx?;

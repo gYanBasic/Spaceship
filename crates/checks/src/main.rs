@@ -15,6 +15,20 @@ mod pack;
 mod robots;
 mod mines;
 mod same;
+// the fighter's checks
+mod arc;
+mod block;
+mod deep;
+mod duo;
+mod fkit;
+mod gravity;
+mod hall;
+mod hands;
+mod hyper;
+mod rate;
+mod stroke;
+mod thrust;
+mod top;
 
 type Check = fn() -> Result<(), String>;
 
@@ -43,6 +57,19 @@ const CHECKS: &[(&str, Check, &str)] = &[
         mines::run,
         "sticky mines: sticking, the blast's push, chains, E, the fighter's safety",
     ),
+    // the fighter's checks
+    ("arc", arc::run, "blade speed through one swing"),
+    ("hands", hands::run, "hand and arm turn per step in every stroke"),
+    ("stroke", stroke::run, "is the right stroke chosen, and does it land"),
+    ("thrust", thrust::run, "does the sword thrust land; which weapons have which skills"),
+    ("block", block::run, "the same blow against natural, badly aimed and well aimed blocks"),
+    ("hyper", hyper::run, "bash by hold time, and ragdoll joints past their range"),
+    ("gravity", gravity::run, "jumps at each gravity, and fights in weak, no and strong gravity"),
+    ("deep", deep::run, "the deep room: the spiral down, into the pit, the stepping stones"),
+    ("hall", hall::run, "the great hall: the bridge to the tower, a drop onto the balcony"),
+    ("duo", duo::run, "two fighters, 60 s"),
+    ("top", top::run, "what knocks the monster down"),
+    ("rate", rate::run, "nonstop attacking, 12 one-minute fights"),
 ];
 
 fn main() {
