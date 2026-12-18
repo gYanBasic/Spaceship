@@ -172,15 +172,21 @@ async function start() {
     scale = 1;
     hold = 0;
   }
-  // K: the deep room (a pit with a spiral ramp, the test of ground at any height) and back to the ship
-  const deep = () => {
-    if (NET) return say('The deep room is for one player for now');
-    const to = sim.cfg.map === 'deep' ? 'ship' : 'deep';
+  // K: the ship, then the deep room (a pit with a spiral ramp, the test of ground at any height), then the great hall
+  // (the look test after reference #49), then the ship again. Or straight to one: deep('hall')
+  const PLACE_LINE = {
+    deep: 'The deep room: walk the ramp down, or jump from stone to stone',
+    hall: 'The great hall: walk the bridge to the tower. V: the low camera (the mouse looks around); wheel: zoom far out',
+    ship: 'Back in the ship',
+  };
+  const deep = to => {
+    if (NET) return say('These places are for one player for now');
+    to ||= { ship: 'deep', deep: 'hall' }[sim.cfg.map] || 'ship';
     sim.cfg.map = PLAY.map = to;
-    sim.cfg.mobs = to === 'deep' ? 0 : 6;
+    sim.cfg.mobs = to === 'ship' ? 6 : 0;
     reset();
-    $('#deep').setAttribute('aria-pressed', to === 'deep');
-    say(to === 'deep' ? 'The deep room: walk the ramp down, or jump from stone to stone' : 'Back in the ship');
+    $('#deep').setAttribute('aria-pressed', to !== 'ship');
+    say(PLACE_LINE[to]);
   };
   $('#deep').onclick = e => {
     deep();
@@ -305,6 +311,11 @@ async function start() {
     if (e.code === 'KeyP' && !NET) paused = !paused;
     if (e.code === 'KeyO') flows();
     if (e.code === 'KeyK') deep();
+    if (e.code === 'KeyV' && view.hall) {
+      view.eye = !view.eye;
+      say(view.eye ? 'Low camera: the mouse looks around, V again for the game camera' : 'Game camera');
+    }
+
     if (e.code === 'Tab') {
       e.preventDefault();
       $('#tune').click();
@@ -338,10 +349,16 @@ async function start() {
     }
   });
   addEventListener('resize', () => view.resize());
+  // in the great hall's low camera the mouse looks around: left and right turn, up and down tilt
+  addEventListener('mousemove', e => {
+    if (!view.eye) return;
+    view.eyeTurn = (e.clientX / innerWidth - 0.5) * 2.6;
+    view.eyeTilt = -(e.clientY / innerHeight - 0.5) * 1.3;
+  });
   addEventListener(
     'wheel',
     e => {
-      view.zoom = Math.max(14, Math.min(46, view.zoom * (1 + Math.sign(e.deltaY) * 0.08)));
+      view.zoom = Math.max(14, Math.min(view.hall ? 260 : 46, view.zoom * (1 + Math.sign(e.deltaY) * 0.08))); // the hall: zoom far out to see its size
     },
     { passive: true },
   );
@@ -676,7 +693,7 @@ async function start() {
   };
   sync();
   setFoe('any');
-  if (location.hash === '#deep') deep(); // index.html#deep opens straight in the deep room
+  if (location.hash === '#deep' || location.hash === '#hall') deep(location.hash.slice(1)); // index.html#deep or #hall opens straight there
   document.body.classList.add('ready');
   requestAnimationFrame(frame);
 }

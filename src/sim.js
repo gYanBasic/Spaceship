@@ -11,7 +11,14 @@ import { MobsMixin } from './zombies.js';
 import { MinesMixin } from './mines.js';
 import { mapNamed } from './map.js';
 import { ShipMixin } from './ship.js';
-import { deepSolids } from './deep.js';
+import { deepSolids, deepStart } from './deep.js';
+import { hallSolids, hallStart } from './hall.js';
+
+// Places with ground at any height, each its solids and where a fighter starts; the giant waits in a pen far off.
+export const PLACES = {
+  deep: { solids: deepSolids, start: deepStart, pen: 75 }, // a pit 24 m deep with a spiral ramp (src/deep.js)
+  hall: { solids: hallSolids, start: hallStart, pen: 420 }, // the great hall, a look test after reference #49 (src/hall.js)
+};
 export { DT };
 
 export const DEFAULTS = {
@@ -30,7 +37,7 @@ export const DEFAULTS = {
   foe: 'any', // any | tail | claw | wing | leg | swat | none
   players: 1, // fighters in the arena; each is driven by its own player
   gravity: 1, // gravity as a multiple of normal (in the ship the engine throttle sets it instead)
-  map: 'arena', // arena: the open disc of the first demo | ship: the rooms, doors and machines in data/rooms.json | deep: a pit 24 m deep with a spiral ramp (src/deep.js)
+  map: 'arena', // arena: the open disc of the first demo | ship: the rooms, doors and machines in data/rooms.json | deep: a pit 24 m deep with a spiral ramp (src/deep.js) | hall: the great hall (src/hall.js)
 };
 export const ready = () => RAPIER.init();
 
@@ -79,10 +86,12 @@ export class Sim {
       tilt: 0,
       down: false,
     };
-    this.deep = this.cfg.map === 'deep';
+    this.place = PLACES[this.cfg.map] || null; // a place with ground at any height (the deep room, the great hall)
+    this.deep = !!this.place;
+    const pen = this.place ? this.place.pen : 0;
     this.ground = w.createCollider(
       RAPIER.ColliderDesc.cuboid(80, 20, 80)
-        .setTranslation(this.deep ? 130 : 0, -20, 0) // in the deep room the hall has its own floors; this one is the giant's pen
+        .setTranslation(this.deep ? pen + 55 : 0, -20, 0) // such a place has its own floors; this one is the giant's pen
         .setFriction(0.9)
         .setCollisionGroups(groups(GROUP.ground, 0xffff)),
       w.createRigidBody(RAPIER.RigidBodyDesc.fixed()),
@@ -94,7 +103,7 @@ export class Sim {
     this.systems = null;
     if (this.deep) {
       this.buildDeep();
-      this.makeMonster(new V3(75, 0, 0), -Math.PI / 2);
+      this.makeMonster(new V3(pen, 0, 0), -Math.PI / 2);
     } else if (this.map) {
       this.buildMap();
       this.makeShip();
@@ -146,7 +155,7 @@ export class Sim {
   // away for the giant, which has not learned heights yet.
   buildDeep() {
     const fixed = (this.fixedBody = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed()));
-    this.deepSolids = deepSolids();
+    this.deepSolids = this.place.solids();
     for (const b of this.deepSolids) {
       const [x, y, z, w] = b.q,
         c = this.world.createCollider(
@@ -159,11 +168,12 @@ export class Sim {
         );
       this.statics.add(c.handle);
     }
+    const p = this.place.pen;
     for (const [x0, x1, z0, z1] of [
-      [55, 95, -21, -20],
-      [55, 95, 20, 21],
-      [54, 55, -21, 21],
-      [95, 96, -21, 21],
+      [p - 20, p + 20, -21, -20],
+      [p - 20, p + 20, 20, 21],
+      [p - 21, p - 20, -21, 21],
+      [p + 20, p + 21, -21, 21],
     ])
       this.box({ x0, x1, z0, z1, y0: 0, y1: 8 });
   }
@@ -172,8 +182,8 @@ export class Sim {
   groundAt(x, z, y) {
     if (!this.deep) return 0;
     const ray = new RAPIER.Ray({ x, y, z }, { x: 0, y: -1, z: 0 }),
-      hit = this.world.castRay(ray, 80, true, undefined, groups(0xffff, GROUP.ground));
-    return hit ? y - hit.timeOfImpact : -80;
+      hit = this.world.castRay(ray, 400, true, undefined, groups(0xffff, GROUP.ground));
+    return hit ? y - hit.timeOfImpact : -400;
   }
   // The first solid along a line (a unit direction, up to len metres): the ship's walls, machines and shut doors, or the
   // deep room's floors, ramp and walls. { t, p, n, box } or null; nothing in the arena (its floor is handled apart).

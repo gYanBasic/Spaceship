@@ -24,7 +24,6 @@ import { Gait } from './gait.js';
 import { SKELETON, ease as loosely } from './ragdoll.js';
 import { DT, GROUP, groups, Part } from './core.js';
 import { ARMS, HARM } from './arms.js';
-import { deepStart } from './deep.js';
 
 export const FIGHTER_KG = 105;
 const STAND = 1.05,
@@ -68,7 +67,7 @@ export const FighterMixin = {
   makeFighter(i = 0, n = 1) {
     const w = this.world,
       g = fighterGrids(),
-      starts = this.map ? this.map.rooms.flatMap(r => r.players) : this.deep ? [deepStart()] : [],
+      starts = this.map ? this.map.rooms.flatMap(r => r.players) : this.place ? [this.place.start()] : [],
       at = starts.length ? starts[i % starts.length] : null, // in the ship: the map's start spots (all face north for now)
       z0 = at ? at.z : 8,
       x0 = at ? at.x + Math.floor(i / starts.length) * 0.8 : (i - (n - 1) / 2) * 2.4; // side by side, facing the giant

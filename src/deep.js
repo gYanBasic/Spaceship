@@ -75,7 +75,7 @@ export function deepSolids(D = DEEP) {
 }
 
 // turn about y by yaw, then tilt the piece's length (its local x) by tilt: positive lifts the +x end
-function turn(yaw, tilt) {
+export function turn(yaw, tilt = 0) {
   const s1 = Math.sin(yaw / 2),
     c1 = Math.cos(yaw / 2),
     s2 = Math.sin(tilt / 2),

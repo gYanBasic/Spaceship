@@ -6,6 +6,12 @@ import { Arms } from './armsview.js';
 import { ShipView, SHIP_SKY } from './shipview.js';
 import { Overlay } from './overlay.js';
 import { DeepView } from './deepview.js';
+import { HallView, HALL_LOOK } from './hallview.js';
+import { hallScene } from './hall.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { skinOf, dress } from './skins.js';
 
 const C = { ground: 0x6f8c8a, disc: 0x86a29d, ring: 0x5d7876, far: 0x6f8c8a, sun: 0xfff1d8, sky: 0xa9c0cf };
@@ -193,11 +199,14 @@ export class View {
     this.cam = new THREE.PerspectiveCamera(26, 1, 1, 120);
     this.focus = new THREE.Vector3(0, 1, 3);
     this.zoom = 27;
+    this.eye = false; // the great hall's low camera (V)
+    this.eyeTurn = 0;
+    this.eyeTilt = 0.08;
     this.turn = 0.62; // the camera looks in from one corner, so facing pairs never hide each other
     this.shake = 0;
     this.look = 'mature'; // how the fighter is drawn: 'mature' (finer, adult proportions) or 'classic' (its own cubes). L switches
 
-    s.add(new THREE.HemisphereLight(C.sky, 0x54604f, 1.25));
+    s.add((this.hemi = new THREE.HemisphereLight(C.sky, 0x54604f, 1.25)));
     const sun = (this.sun = new THREE.DirectionalLight(C.sun, 2.7));
     sun.castShadow = true; // sun from the upper left
     sun.shadow.mapSize.set(4096, 4096);
@@ -330,15 +339,25 @@ export class View {
   // The arena's field, or the ship's rooms (built once per map name; a reset only hands over the new game's doors).
   level(sim) {
     const map = sim.map || null,
-      name = map ? map.name : sim.deep ? 'deep' : null;
+      name = map ? map.name : sim.deep ? sim.cfg.map : null;
     if (name !== this.levelName) {
       if (this.ship) this.ship.dispose();
       if (this.deep) this.deep.dispose();
-      this.ship = this.deep = null;
+      if (this.hall) this.hall.dispose();
+      this.ship = this.deep = this.hall = null;
       this.levelName = name;
       this.field.visible = !name;
-      this.scene.background.set(name ? SHIP_SKY : C.far);
+      this.scene.background.set(name === 'hall' ? HALL_LOOK.haze : name ? SHIP_SKY : C.far);
       if (name === 'deep' && sim.deepSolids) this.deep = new DeepView(this.scene, sim.deepSolids, this.tones);
+      if (name === 'hall' && sim.deepSolids) this.hall = new HallView(this.scene, sim.deepSolids, hallScene());
+      // the hall is the test of real lighting: tone mapping, glow (a bloom pass) and a far view; elsewhere as before
+      this.r.toneMapping = this.hall ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+      this.r.toneMappingExposure = 1.05;
+      this.hemi.intensity = this.hall ? 0.45 : 1.25; // the hall brings its own sky light
+      this.cam.far = this.hall ? 2400 : 120;
+      this.cam.updateProjectionMatrix();
+      if (this.hall && !this.composer) this.makeComposer();
+      if (!this.hall) this.eye = false;
       if (map)
         this.ship = new ShipView(this.scene, map, {
           floorMat: this.floorMat,
@@ -690,6 +709,18 @@ export class View {
     this.r.setSize(w, h, false);
     this.cam.aspect = w / h;
     this.cam.updateProjectionMatrix();
+    if (this.composer) {
+      this.composer.setPixelRatio(Math.min(devicePixelRatio, 2));
+      this.composer.setSize(w, h);
+    }
+  }
+  // glow for the great hall: lights brighter than white bloom; then tone mapping and colour space (OutputPass)
+  makeComposer() {
+    const c = (this.composer = new EffectComposer(this.r));
+    c.addPass(new RenderPass(this.scene, this.cam));
+    c.addPass((this.bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.85, 0.55, 1.0)));
+    c.addPass(new OutputPass());
+    this.resize();
   }
   clear() {
     for (const m of this.meshes.values()) {
@@ -865,18 +896,33 @@ export class View {
     const pitch = 0.74,
       d = this.zoom,
       j = this.shake;
-    this.cam.position.set(
-      this.focus.x + Math.sin(this.turn) * Math.cos(pitch) * d + (Math.random() - 0.5) * j,
-      this.focus.y + Math.sin(pitch) * d,
-      this.focus.z + Math.cos(this.turn) * Math.cos(pitch) * d + (Math.random() - 0.5) * j,
-    );
-    this.cam.lookAt(this.focus.x, this.focus.y, this.focus.z);
+    if (this.eye && this.hall) {
+      // the low camera (V, great hall only): behind the fighter at head height, looking across the hall
+      const g = F.gy || 0,
+        a = Math.atan2(-F.pos.z, -F.pos.x) + this.eyeTurn,
+        fx = Math.cos(a),
+        fz = Math.sin(a);
+      this.cam.fov = 52;
+      this.cam.position.set(F.pos.x - fx * 6, g + 2.6, F.pos.z - fz * 6);
+      this.cam.lookAt(F.pos.x + fx * 40, g + 2.6 + 40 * Math.tan(this.eyeTilt), F.pos.z + fz * 40);
+    } else {
+      this.cam.fov = 26;
+      this.cam.position.set(
+        this.focus.x + Math.sin(this.turn) * Math.cos(pitch) * d + (Math.random() - 0.5) * j,
+        this.focus.y + Math.sin(pitch) * d,
+        this.focus.z + Math.cos(this.turn) * Math.cos(pitch) * d + (Math.random() - 0.5) * j,
+      );
+      this.cam.lookAt(this.focus.x, this.focus.y, this.focus.z);
+    }
+    this.cam.updateProjectionMatrix();
     if (this.ship) this.ship.light(sim.systems, real);
     this.overlay.draw(sim, real, this.flows);
     if (this.ship) this.ship.update(F.pos, this.turn, real);
     if (this.deep) this.deep.update(F.gy || 0);
+    if (this.hall) this.hall.update(real);
     this.sun.position.set(this.focus.x - 17, 26, this.focus.z + 7);
     this.sun.target.position.copy(this.focus);
-    this.r.render(this.scene, this.cam);
+    if (this.hall) this.composer.render();
+    else this.r.render(this.scene, this.cam);
   }
 }

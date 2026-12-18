@@ -15,7 +15,8 @@ Open `index.html` with a double-click. One fighter, one giant and a pack of smal
 | Space | jump; Space again in the air: a short booster back down |
 | C | dodge |
 | G | gravity test: 100%, 50%, 20%, none, 150% (in the ship it moves the engine throttle, and the field follows) |
-| K | the deep room and back: a round hall with a pit 24 m deep, a spiral ramp down and stepping stones to jump down |
+| K | places, in turn: the ship, the deep room (a pit 24 m deep, a spiral ramp, stepping stones), the great hall (the look test after reference #49) |
+| V | in the great hall: a low camera behind the fighter; the mouse looks around. The wheel zooms far out there |
 | Shift | slow motion |
 | T | new monster, any time |
 | L | how everything is drawn: mature (the default; a finer, adult fighter, worn robots, the giant as a war machine) or classic |
