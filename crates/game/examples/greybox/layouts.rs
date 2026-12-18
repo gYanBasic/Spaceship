@@ -23,6 +23,12 @@ pub enum Kind {
     Deck,
     /// emissive lines on the dominant form
     Glow,
+    /// D's vessel and cradle: near-black satin that ignores the fog, so it holds at distance
+    Vessel,
+    /// the vessel's scorched side: blacker and rough, also unfogged
+    Scorch,
+    /// roof frames: dark, cast no shadow, hidden in the plan
+    Frame,
 }
 
 pub struct Layout {
@@ -31,46 +37,50 @@ pub struct Layout {
     pub start: Vec3,
     /// where the start view looks
     pub start_to: Vec3,
+    /// where the start view's eye is, if not just behind the figure
+    pub start_eye: Option<Vec3>,
     pub wide: (Vec3, Vec3),
     pub refv: (Vec3, Vec3),
     /// plan: centre, which way is up in the image, and how many metres the image is tall
     pub plan: (Vec3, Vec3, f32),
     /// where the sun stands (only the direction counts)
     pub sun: Vec3,
+    /// how the layout was made, if it was generated (written next to the shots)
+    pub notes: String,
 }
 
 const FLOOR: f32 = -175.0;
 const ROOF: f32 = 200.0;
 
 #[derive(Default)]
-struct B(BTreeMap<Kind, Tris>);
+pub struct B(BTreeMap<Kind, Tris>);
 
 impl B {
-    fn t(&mut self, k: Kind) -> &mut Tris {
+    pub fn t(&mut self, k: Kind) -> &mut Tris {
         self.0.entry(k).or_default()
     }
-    fn done(self) -> Vec<(Kind, Tris)> {
+    pub fn done(self) -> Vec<(Kind, Tris)> {
         self.0.into_iter().collect()
     }
 }
 
-fn v2(x: f32, y: f32) -> Vec2 {
+pub fn v2(x: f32, y: f32) -> Vec2 {
     Vec2::new(x, y)
 }
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
 /// A wall along a plan path, `th` thick to the outside (left of travel if `out_left`).
-fn wall(b: &mut B, path: &[Vec3], out_left: bool, y0: f32, y1: f32, th: f32) {
+pub fn wall(b: &mut B, path: &[Vec3], out_left: bool, y0: f32, y1: f32, th: f32) {
     let o = if out_left { th } else { -th };
     let flat: Vec<Vec3> = path.iter().map(|p| Vec3::new(p.x, 0.0, p.z)).collect();
     sweep(b.t(Kind::Wall), &flat, true, |_| vec![v2(0.0, y0), v2(o, y0), v2(o, y1), v2(0.0, y1)]);
 }
 
 /// A horizontal slab over the whole footprint (floor or roof).
-fn sheet(b: &mut B, k: Kind, y: f32, x0: f32, x1: f32, z0: f32, z1: f32) {
+pub fn sheet(b: &mut B, k: Kind, y: f32, x0: f32, x1: f32, z0: f32, z1: f32) {
     let t = b.t(k);
     t.quad(
         Vec3::new(x0, y, z0),
@@ -84,7 +94,7 @@ fn sheet(b: &mut B, k: Kind, y: f32, x0: f32, x1: f32, z0: f32, z1: f32) {
 /// of travel positive), `d` the body's depth, all by length parameter; the underside narrows towards `keel` (u) by
 /// `taper` (0 straight sides, 1 a blade at the keel).
 #[allow(clippy::too_many_arguments)]
-fn slab(
+pub fn slab(
     b: &mut B,
     path: &[Vec3],
     body: Kind,
@@ -110,7 +120,7 @@ fn slab(
 }
 
 /// A rounded width profile along 0..1: a at the start, swelling to m at `peak`, easing to b at the end.
-fn lobe(s: f32, a: f32, m: f32, peak: f32, b: f32) -> f32 {
+pub fn lobe(s: f32, a: f32, m: f32, peak: f32, b: f32) -> f32 {
     if s < peak {
         a + (m - a) * (0.5 * PI * s / peak).sin().powf(0.6)
     } else {
@@ -125,7 +135,7 @@ fn sheets(b: &mut B) {
 }
 
 /// A walkway or ramp of width w along a path (through its control points), a thin body under it.
-fn walk(b: &mut B, ctrl: &[Vec3], w: f32, depth: f32) {
+pub fn walk(b: &mut B, ctrl: &[Vec3], w: f32, depth: f32) {
     let path = spline(ctrl, 10);
     slab(b, &path, Kind::Mid, |_| w * 0.5, |_| -w * 0.5, |_| depth, 0.0, 0.45);
 }
@@ -286,11 +296,13 @@ pub fn canyon() -> Layout {
     Layout {
         parts: b.done(),
         start,
+        start_eye: None,
         start_to: Vec3::new(-46.0, 42.0, 104.0),
         wide: (Vec3::new(-56.0, 136.0, 240.0), Vec3::new(50.0, 0.0, -90.0)),
         refv: (Vec3::new(-20.0, 55.0, 8.0), Vec3::new(88.0, 0.0, -98.0)),
         plan: (Vec3::new(60.0, 0.0, -60.0), Vec3::NEG_X, 470.0),
         sun: Vec3::new(-0.7, 1.0, 0.35),
+        notes: String::new(),
     }
 }
 
@@ -401,11 +413,13 @@ pub fn bowl() -> Layout {
     Layout {
         parts: b.done(),
         start,
+        start_eye: None,
         start_to: ell(160.0, 0.62, 10.0),
         wide: (ell(93.0, 0.95, 165.0), Vec3::new(20.0, -30.0, -50.0)),
         refv: (ell(146.0, 0.66, 93.6), Vec3::new(62.0, 10.0, -50.0)),
         plan: (Vec3::new(0.0, 0.0, -25.0), Vec3::NEG_Z, 430.0),
         sun: Vec3::new(-0.6, 1.0, 0.45),
+        notes: String::new(),
     }
 }
 
@@ -546,10 +560,12 @@ pub fn cascade() -> Layout {
     Layout {
         parts: b.done(),
         start,
+        start_eye: None,
         start_to: Vec3::new(-70.0, 50.0, -10.0),
         wide: (Vec3::new(20.0, 125.0, 268.0), Vec3::new(-60.0, -25.0, -60.0)),
         refv: (Vec3::new(160.0, 7.6, 104.0), Vec3::new(-110.0, 25.0, 0.0)),
         plan: (Vec3::new(10.0, 0.0, -25.0), Vec3::NEG_X, 400.0),
         sun: Vec3::new(0.75, 1.0, -0.25),
+        notes: String::new(),
     }
 }

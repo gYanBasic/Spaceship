@@ -1,15 +1,17 @@
 //! Grey-box composition studies for the great hall: three layouts (A canyon, B bowl, C cascade) in big blocks only,
 //! values instead of materials, lavender distance fog for depth, one key light, a 1.8 m figure at the start.
 //!
-//!   cargo run -p game --example greybox --release -- --layout A|B|C            look round (right mouse + WASD/QE,
+//!   cargo run -p game --example greybox --release -- --layout A|B|C|D|D2|D3   look round (right mouse + WASD/QE,
 //!                                                                               shift fast, 1-4 the fixed views)
-//!   cargo run -p game --example greybox --release -- --layout A|B|C --shots    the four fixed views to PNGs, exit
+//!   cargo run -p game --example greybox --release -- --layout A|B|C|D --shots  the four fixed views to PNGs, exit
 //!
 //! Shots go to <target>/greybox/shots (CARGO_TARGET_DIR's, else E:/VoxelClash/target/greybox): {L}_wide, {L}_start,
 //! {L}_plan, {L}_ref, a 2x2 sheet {L}_sheet, and all_wide (the three wide views side by side, those that exist).
 
 #[path = "greybox/geo.rs"]
 mod geo;
+#[path = "greybox/launch.rs"]
+mod launch;
 #[path = "greybox/layouts.rs"]
 mod layouts;
 
@@ -73,7 +75,10 @@ fn main() -> AppExit {
         "A" => layouts::canyon(),
         "B" => layouts::bowl(),
         "C" => layouts::cascade(),
-        other => panic!("unknown layout {other}: A, B or C"),
+        "D" => launch::launch_bay(1),
+        "D2" => launch::launch_bay(2),
+        "D3" => launch::launch_bay(3),
+        other => panic!("unknown layout {other}: A, B, C, D, D2 or D3"),
     };
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -126,6 +131,15 @@ fn setup(
             Kind::Floor => satin(0.16, 0.9),
             Kind::Mid => satin(0.16, 0.55),
             Kind::Deck => satin(0.80, 0.55),
+            Kind::Vessel => StandardMaterial {
+                fog_enabled: false,
+                ..satin(0.03, 0.4)
+            },
+            Kind::Scorch => StandardMaterial {
+                fog_enabled: false,
+                ..satin(0.008, 0.9)
+            },
+            Kind::Frame => satin(0.07, 0.6),
             Kind::Glow => StandardMaterial {
                 base_color: Color::srgb(0.92, 0.88, 1.0),
                 emissive: LinearRgba::rgb(9.0, 8.0, 14.0),
@@ -136,10 +150,10 @@ fn setup(
             },
         };
         let mut e = commands.spawn((Mesh3d(meshes.add(tris.mesh())), MeshMaterial3d(mats.add(mat))));
-        if matches!(kind, Kind::Wall | Kind::Roof | Kind::Floor | Kind::Glow) {
+        if matches!(kind, Kind::Wall | Kind::Roof | Kind::Floor | Kind::Glow | Kind::Frame) {
             e.insert(NotShadowCaster);
         }
-        if *kind == Kind::Roof {
+        if matches!(kind, Kind::Roof | Kind::Frame) {
             e.insert(Roof);
         }
     }
@@ -179,6 +193,9 @@ fn setup(
     ));
     if args.shots {
         std::fs::create_dir_all(&args.dir).expect("making the shots folder");
+        if !l.notes.is_empty() {
+            std::fs::write(args.dir.join(format!("{}_graph.txt", args.layout)), &l.notes).ok();
+        }
         let target = images.add(Image::new_target_texture(W, H, TextureFormat::Rgba8UnormSrgb, None));
         cam.insert(RenderTarget::Image(target.clone().into()));
         // show what is being rendered in the window too
@@ -233,7 +250,7 @@ fn views(l: &Layout) -> Vec<(&'static str, (Transform, Projection, bool))> {
         Vec3::new(d.x, 0.0, d.z).normalize()
     };
     let right = fwd.cross(Vec3::Y);
-    let eye = l.start - fwd * 4.0 + right * 1.0 + Vec3::Y * 1.6;
+    let eye = l.start_eye.unwrap_or(l.start - fwd * 4.0 + right * 1.0 + Vec3::Y * 1.6);
     let (pc, up, ph) = l.plan;
     // a debug view instead of the four: GREYBOX_EYE="ex,ey,ez,tx,ty,tz"
     if let Ok(e) = std::env::var("GREYBOX_EYE") {
@@ -277,10 +294,20 @@ fn take_shots(
     if st.finished {
         return;
     }
-    let views = views(&scene.0);
+    // the extra seeds of D only show the wide view and the plan
+    let partial = args.layout.len() > 1;
+    let views: Vec<_> = views(&scene.0)
+        .into_iter()
+        .filter(|(n, _)| !partial || *n == "wide" || *n == "plan")
+        .collect();
     if st.i >= views.len() {
         if std::env::var("GREYBOX_EYE").is_err() {
-            sheets(&args.dir, &args.layout);
+            if !partial {
+                sheets(&args.dir, &args.layout);
+            }
+            if args.layout.starts_with('D') {
+                seeds(&args.dir);
+            }
         }
         exit.write(AppExit::Success);
         st.finished = true;
@@ -317,6 +344,24 @@ fn take_shots(
             .observe(move |_: On<ScreenshotCaptured>| flag.store(true, Ordering::SeqCst));
         st.waiting = true;
     }
+}
+
+/// D's seeds side by side: the three plans over the three wide views.
+fn seeds(dir: &std::path::Path) {
+    use image::{RgbaImage, imageops};
+    let (hw, hh) = (W / 2, H / 2);
+    let mut all = RgbaImage::from_pixel(hw * 3, hh * 2, image::Rgba([20, 20, 24, 255]));
+    for (k, l) in ["D", "D2", "D3"].iter().enumerate() {
+        for (row, view) in ["plan", "wide"].iter().enumerate() {
+            if let Ok(img) = image::open(dir.join(format!("{l}_{view}.png"))) {
+                let img = imageops::resize(&img.to_rgba8(), hw, hh, imageops::FilterType::Triangle);
+                imageops::replace(&mut all, &img, (k as u32 * hw) as i64, (row as u32 * hh) as i64);
+            }
+        }
+    }
+    let p = dir.join("D_seeds.png");
+    all.save(&p).expect("saving D_seeds");
+    println!("sheet {}", p.display());
 }
 
 /// The 2x2 sheet of this layout (wide, start / plan, ref) at half size, and the three wide views side by side.
