@@ -4,7 +4,7 @@
 //!
 //! Fails if fewer than five robots come within reach, none swings, anything ends up not finite or under the floor, or
 //! the two runs differ.
-use sim::core::MobId;
+use sim::core::{MobId, Owner};
 use sim::math::V3;
 use sim::mobs::MobHow;
 use sim::{Cfg, Sim};
@@ -61,8 +61,7 @@ fn walk() -> Run {
         let root = z.root;
         s.world.bodies[root].set_translation(at.set_y(0.88).r(), true);
     }
-    let root = s.monster.root;
-    s.world.bodies[root].set_translation(V3::new(0.0, 3.44, -14.0).r(), true);
+    giant_aside(&mut s);
     let froot = s.f().root;
     let n = ids.len();
     let start: Vec<f64> = ids.iter().map(|&id| s.mobs.get(id).pos.distance_to(fpos)).collect();
@@ -247,5 +246,21 @@ fn walk() -> Run {
         swings,
         bad,
         print,
+    }
+}
+
+/// Puts the giant at 0, 3.44, -14, out of the way of the robots (as pack.mjs did). The whole giant: its root and every
+/// body of its limbs. Moving only the root (as the JS does) leaves the limbs behind, and the joints then fling it
+/// hundreds of metres.
+pub fn giant_aside(s: &mut Sim) {
+    let root = s.monster.root;
+    let off = V3::new(0.0, 3.44, -14.0) - V3::from(s.world.bodies[root].translation());
+    let mut rbs: Vec<_> = s.parts.iter().filter(|(_, p)| p.owner == Owner::M).filter_map(|(_, p)| p.rb).collect();
+    rbs.push(root);
+    rbs.sort_by_key(|h| h.into_raw_parts());
+    rbs.dedup();
+    for rb in rbs {
+        let at = V3::from(s.world.bodies[rb].translation()) + off;
+        s.world.bodies[rb].set_translation(at.r(), true);
     }
 }

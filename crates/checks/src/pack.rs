@@ -30,8 +30,7 @@ pub fn run() -> Result<(), String> {
                     z.mode = "walk";
                     z.t = 0.0;
                 }
-                let root = s.monster.root;
-                s.world.bodies[root].set_translation(V3::new(0.0, 3.44, -14.0).r(), true);
+                crate::mobwalk::giant_aside(&mut s);
                 for k in 0..120 * secs {
                     let fpos = s.f().pos;
                     let at = s
