@@ -1,6 +1,7 @@
 // The ship's systems drawn over the rooms, for the page only (the simulation never sees this file).
-//   Flow overlay (on when asked): every link of the systems graph as a conduit along the floors, through the doors, with pulses
-//   that move in the flow's direction. More flow: more and faster pulses. A dead link is a dim dashed track.
+//   Flow overlay (on when asked): every link of the systems graph lit up along its real conduit (the pipes, cable trays and
+//   belt the rooms show, laid by src/conduits.js), with pulses that move in the flow's direction. More flow: more and faster
+//   pulses. A dead link is a dim dashed track. Links without a body (shields, door holds) run along the floor.
 //   Machine markers (always): a health bar over any machine in trouble (over every machine while the overlay is on),
 //   sparks from broken ones and from hits, a striped clamp on a patched one, a lock over the sealed reactor, and a
 //   hex lattice around every machine a shield covers, as strong as the shield's charge, flickering when hit.
@@ -9,6 +10,7 @@
 // Reads sim.systems (nodes, links, data), sim.machines (or sim.map.machines) and sim.map (doors, rooms, grid). Draws nothing
 // without all of them (the arena).
 import * as THREE from 'three';
+import { conduitsFor } from './conduits.js';
 
 // One look per kind of flow. pattern: the pulse shape in the shader. gap: metres between pulses. speed: metres a second at full.
 export const FLOWS = {
@@ -48,213 +50,45 @@ const IVORY = '#ece4cc',
   SPARK = [new THREE.Color('#f4ecd2'), new THREE.Color('#f2d36a'), new THREE.Color('#e9dcae')],
   SHIELD_SPARK = new THREE.Color(SHIELD_COLOR),
   STRIPE = [0xd9b13b, 0x2b2e2d],
-  LIFT = 0.06, // conduits sit this far above the floor
-  OUT = 0, // cell kinds of the map's grid (src/map.js)
-  WALL = 3,
-  MACHINE = 4;
+  LIFT = 0.05; // the highlight sits this far above the conduit it follows
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v)),
   toward = (v, to, step) => (v < to ? Math.min(to, v + step) : Math.max(to, v - step));
 
-// ================================================================ finding the conduits' way
-// Every link becomes a path of straight runs along the floor grid: around machines, through doors, keeping close to walls,
-// with few bends, beside the conduits already laid rather than on top of them. Walls can be crossed, but dearly
-// (the glass reactor core has no door). Endpoints are machine boxes or doorways.
-export function layPaths(map, spots, links) {
-  const { nx, nz, gx, gz, cell: g, kind } = map,
-    N = nx * nz,
-    block = new Uint8Array(N),
-    wd = new Uint8Array(N).fill(255), // cells to the nearest wall
-    used = new Uint8Array(N),
-    queue = [];
-  for (let k = 0; k < N; k++) {
-    block[k] = kind[k] === OUT || kind[k] === MACHINE ? 1 : 0;
-    if (kind[k] === WALL || kind[k] === OUT) {
-      wd[k] = 0;
-      queue.push(k);
-    }
-  }
-  for (let q = 0; q < queue.length; q++) {
-    const k = queue[q],
-      i = k % nx,
-      j = (k / nx) | 0;
-    for (const [a, b] of [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1],
-    ]) {
-      const u = i + a,
-        w = j + b;
-      if (u < 0 || w < 0 || u >= nx || w >= nz) continue;
-      const n = u + w * nx;
-      if (wd[n] > wd[k] + 1) {
-        wd[n] = wd[k] + 1;
-        queue.push(n);
-      }
-    }
-  }
-  const HUG = [0, 0.4, 0, 0.3, 1.1],
-    centre = k => ({ x: gx + ((k % nx) + 0.5) * g, z: gz + (((k / nx) | 0) + 0.5) * g }),
-    // free cells right beside a box (not at its corners), within reach of it
-    beside = b => {
-      const out = [];
-      for (let k = 0; k < N; k++) {
-        if (block[k] || kind[k] === WALL) continue;
-        const c = centre(k),
-          inX = c.x > b.x0 && c.x < b.x1,
-          inZ = c.z > b.z0 && c.z < b.z1,
-          dx = Math.max(b.x0 - c.x, c.x - b.x1),
-          dz = Math.max(b.z0 - c.z, c.z - b.z1);
-        if ((inX && dz > 0 && dz < 0.8) || (inZ && dx > 0 && dx < 0.8)) out.push(k);
-      }
-      return out;
-    },
-    DX = [1, -1, 0, 0],
-    DZ = [0, 0, 1, -1],
-    BACK = [1, 0, 3, 2];
-  const one = (A, B) => {
-    const starts = beside(A.box),
-      goal = new Set(beside(B.box));
-    if (!starts.length || !goal.size) return null;
-    const S = N * 5,
-      cost = new Float64Array(S).fill(Infinity),
-      prev = new Int32Array(S).fill(-1),
-      heap = [],
-      b = B.box,
-      h = k => {
-        const c = centre(k);
-        return Math.max(0, (Math.max(0, b.x0 - c.x, c.x - b.x1) + Math.max(0, b.z0 - c.z, c.z - b.z1)) / g - 1.6);
-      },
-      push = (f, s) => {
-        heap.push([f, s]);
-        let i = heap.length - 1;
-        while (i > 0) {
-          const p = (i - 1) >> 1;
-          if (heap[p][0] <= heap[i][0]) break;
-          [heap[p], heap[i]] = [heap[i], heap[p]];
-          i = p;
-        }
-      },
-      pop = () => {
-        const top = heap[0],
-          last = heap.pop();
-        if (heap.length) {
-          heap[0] = last;
-          let i = 0;
-          for (;;) {
-            const l = i * 2 + 1,
-              r = l + 1;
-            let m = i;
-            if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
-            if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
-            if (m === i) break;
-            [heap[m], heap[i]] = [heap[i], heap[m]];
-            i = m;
-          }
-        }
-        return top;
-      };
-    for (const k of starts) {
-      cost[k * 5 + 4] = 0;
-      push(h(k), k * 5 + 4);
-    }
-    let end = -1;
-    while (heap.length) {
-      const [f, s] = pop(),
-        k = (s / 5) | 0,
-        dir = s % 5,
-        c = cost[s];
-      if (f - h(k) > c + 1e-6) continue;
-      if (goal.has(k)) {
-        end = s;
-        break;
-      }
-      const i = k % nx,
-        j = (k / nx) | 0;
-      for (let d = 0; d < 4; d++) {
-        if (dir < 4 && d === BACK[dir]) continue;
-        if (dir < 4 && d !== dir && kind[k] === WALL) continue; // straight through a wall, never along inside it
-        const u = i + DX[d],
-          w = j + DZ[d];
-        if (u < 0 || w < 0 || u >= nx || w >= nz) continue;
-        const n = u + w * nx;
-        if (block[n]) continue;
-        const step =
-            1 + (kind[n] === WALL ? 40 : 0) + (dir < 4 && d !== dir ? 3 : 0) + HUG[Math.min(4, wd[n])] + used[n] * 3,
-          t = n * 5 + d;
-        if (c + step < cost[t]) {
-          cost[t] = c + step;
-          prev[t] = s;
-          push(c + step + h(n), t);
-        }
-      }
-    }
-    if (end < 0) return null;
-    const cells = [];
-    for (let s = end; s >= 0; s = prev[s]) cells.unshift((s / 5) | 0);
-    for (const k of cells) used[k] = Math.min(4, used[k] + 1);
-    // corners only, plus a short stub into each end's box
-    const pts = [],
-      near = (box, p) => ({ x: clamp(p.x, box.x0, box.x1), z: clamp(p.z, box.z0, box.z1) });
-    const first = centre(cells[0]),
-      last = centre(cells[cells.length - 1]);
-    pts.push(near(A.box, first));
-    for (let q = 0; q < cells.length; q++) {
-      const p = centre(cells[q]);
-      if (q === 0 || q === cells.length - 1) {
-        pts.push(p);
-        continue;
-      }
-      const a = centre(cells[q - 1]),
-        c = centre(cells[q + 1]);
-      if ((a.x === p.x && p.x === c.x) || (a.z === p.z && p.z === c.z)) continue;
-      pts.push(p);
-    }
-    pts.push(near(B.box, last));
-    // drop points that sit on top of each other
-    return pts.filter((p, q) => q === 0 || Math.hypot(p.x - pts[q - 1].x, p.z - pts[q - 1].z) > 0.01);
-  };
-  // power first, so the breaker's bundle is laid together; then the rest
-  const order = [...links].sort((a, b) => (a.flow === 'power' ? 0 : 1) - (b.flow === 'power' ? 0 : 1));
-  const out = new Map();
-  for (const l of order) {
-    const A = spots.get(l.from),
-      B = spots.get(l.to);
-    if (A && B) out.set(l.key, one(A, B));
-  }
-  return out;
-}
-
-// A flat strip along a path: along (metres) and across (-1 left .. 1 right) for the shader. Square joints at the bends.
-function ribbon(pts, hw) {
-  const pos = [],
+// A strip along a conduit's middle line, lifted to the top of the thing it follows: along (metres) and across (-1 left
+// .. 1 right) for the shader. Square joints at the bends; a rise or drop keeps the width of the run beside it.
+function ribbon(c, hw) {
+  const pts = c.pts.map(p => ({ x: p.x, y: (p.y > 0.005 ? p.y + c.top : 0) + LIFT, z: p.z })),
+    pos = [],
     along = [],
     across = [],
-    idx = [];
+    idx = [],
+    n = pts.length,
+    // each piece's sideways vector: square to it on the floor; an upright piece takes its neighbour's
+    side = [];
+  for (let i = 0; i + 1 < n; i++) {
+    const dx = pts[i + 1].x - pts[i].x,
+      dz = pts[i + 1].z - pts[i].z,
+      L = Math.hypot(dx, dz);
+    side.push(L > 1e-4 ? { x: -dz / L, z: dx / L } : null);
+  }
+  for (let i = 0; i < side.length; i++)
+    if (!side[i]) side[i] = side.slice(0, i).reverse().find(Boolean) || side.slice(i).find(Boolean) || { x: 1, z: 0 };
   let u = 0;
-  for (let i = 0; i < pts.length; i++) {
+  for (let i = 0; i < n; i++) {
     const p = pts[i],
-      a = pts[i - 1],
-      b = pts[i + 1],
-      norm = (s, e) => {
-        const dx = e.x - s.x,
-          dz = e.z - s.z,
-          L = Math.hypot(dx, dz) || 1;
-        return { x: -dz / L, z: dx / L };
-      },
-      n0 = a ? norm(a, p) : null,
-      n1 = b ? norm(p, b) : null;
+      n0 = side[i - 1],
+      n1 = side[i];
     let m = n0 && n1 ? { x: n0.x + n1.x, z: n0.z + n1.z } : n0 || n1,
       k = 1;
     const ml = Math.hypot(m.x, m.z) || 1;
     m = { x: m.x / ml, z: m.z / ml };
     if (n0 && n1) k = 1 / Math.max(0.3, m.x * n0.x + m.z * n0.z);
-    if (a) u += Math.hypot(p.x - a.x, p.z - a.z);
-    pos.push(p.x + m.x * hw * k, LIFT, p.z + m.z * hw * k, p.x - m.x * hw * k, LIFT, p.z - m.z * hw * k);
+    if (i) u += Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y, p.z - pts[i - 1].z);
+    pos.push(p.x + m.x * hw * k, p.y, p.z + m.z * hw * k, p.x - m.x * hw * k, p.y, p.z - m.z * hw * k);
     along.push(u, u);
     across.push(1, -1);
-    if (b) {
+    if (i + 1 < n) {
       const v = i * 2;
       idx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2);
     }
@@ -495,7 +329,6 @@ export class Overlay {
     scene.add(this.group);
     this.fade = 0;
     this.time = 0;
-    this.paths = new Map(); // map name -> laid paths, kept across resets (the rooms never move)
     this.links = [];
     this.marks = new Map(); // node id -> its markers
     this.sparkList = [];
@@ -556,17 +389,11 @@ export class Overlay {
     }
     for (const d of map.doors) if (!spots.has(d.id)) spots.set(d.id, this.spot(sim, map, d.id));
     this.spots = spots;
-    // the links, plus a thin line from each power-held lock to its door
-    const list = sys.links().map((l, i) => ({ ...l, key: `${i}:${l.from}>${l.to}` }));
-    for (const d of map.doors)
-      if (d.lock && d.lock.node) list.push({ from: d.lock.node, to: d.id, flow: 'hold', key: `hold:${d.id}` });
-    const tag = map.name + '|' + list.map(l => l.key).join(','),
-      paths = this.paths.get(tag) || layPaths(map, spots, list);
-    this.paths.set(tag, paths);
-    list.forEach((l, i) => {
-      const pts = paths.get(l.key),
-        f = FLOWS[l.flow];
-      if (!pts || !f || pts.length < 2) return;
+    // every link and each lock's hold on its door, along its conduit (the same object the rooms draw)
+    const C = conduitsFor(map, sys.links());
+    C.list.forEach((c, i) => {
+      const f = FLOWS[c.flow];
+      if (!f || c.pts.length < 2) return;
       const mat = new THREE.ShaderMaterial({
         vertexShader: LINK_VERT,
         fragmentShader: LINK_FRAG,
@@ -587,11 +414,11 @@ export class Overlay {
           uDen: { value: 0 },
         },
       });
-      const mesh = new THREE.Mesh(ribbon(pts, f.width / 2), mat);
+      const mesh = new THREE.Mesh(ribbon(c, f.width / 2), mat);
       mesh.renderOrder = 20 + f.pattern;
       mesh.frustumCulled = false;
       this.flowGroup.add(mesh);
-      this.links.push({ ...l, index: i, mesh, mat, f, shown: 0, phase: 0 });
+      this.links.push({ key: c.key, from: c.from, to: c.to, flow: c.flow, index: i, mesh, mat, f, shown: 0, phase: 0 });
     });
     // markers for every node that stands somewhere
     for (const n of sys.nodes()) {
@@ -634,7 +461,7 @@ export class Overlay {
       if (this.sys) this.clear();
       return;
     }
-    // a new systems or another ship: build again (paths are kept by map name); a reset's fresh map of the same ship: keep
+    // a new systems or another ship: build again (conduits are kept by map name); a reset's fresh map of the same ship: keep
     if (sys !== this.sys || !this.map || map.name !== this.map.name) this.build(sim, sys, map);
     this.map = map;
     this.time += dt;
