@@ -27,6 +27,7 @@ The JS in `src/` is the reference. It stays untouched until the Rust port matche
 
 - Edit only the files your brief gives you. If you need something from a file someone else owns, write what you need in your final report. Until it arrives, use a clearly marked, minimal stand-in in your own file (`// STAND-IN until <module> lands: ...`).
 - Build with your own target folder so parallel builds don't wait on each other: `CARGO_TARGET_DIR=target/<your-agent-name> cargo build ...`
+- Every build output stays on E: (inside your worktree's or the repo's `target/`). Never build into C: (no scratchpad, no Temp): new exes there set off the user's antivirus on every build script.
 - Format only your own files: `rustfmt --edition 2024 <file>` (`rustfmt.toml` sets max_width 120). Don't run `cargo fmt` over the whole workspace.
 - Don't commit or push: the lead commits. Don't touch `src/`, `tools/`, `index.html` or anything JS. Never run prettier on `src/page.html`.
 - Never launch a web browser. Screenshots of the Bevy app come from the app itself (Bevy's screenshot API, saved to a file).
