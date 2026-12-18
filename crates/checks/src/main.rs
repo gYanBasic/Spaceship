@@ -4,7 +4,9 @@
 //! a failure of that check, and the others still run.
 //!
 //! To add a check: put `pub fn run() -> Result<(), String>` in src/<name>.rs, add `mod <name>;` and one line to CHECKS.
+mod arms;
 mod boot;
+mod mines;
 mod same;
 
 type Check = fn() -> Result<(), String>;
@@ -16,6 +18,16 @@ const CHECKS: &[(&str, Check, &str)] = &[
         "same",
         same::run,
         "the same scripted fight twice gives the same fingerprint",
+    ),
+    (
+        "arms",
+        arms::run,
+        "each weapon: time to kill, what it does, what the killing blow leaves",
+    ),
+    (
+        "mines",
+        mines::run,
+        "sticky mines: sticking, the blast's push, chains, E, the fighter's safety",
     ),
 ];
 
