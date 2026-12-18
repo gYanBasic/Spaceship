@@ -7,9 +7,13 @@
 // Power (light, fed the ship's systems each frame): a room that has lost its power goes dark and cool, its wall lamps
 // flicker out, and a machine's own lamps go out when it has no power or is broken (a broken one is darker all over).
 // While the shaft's gravity device works, dust drifts toward its wall; when it fails the dust falls straight down.
+// Conduits: the systems' links as pipes, cable trays and the scrap belt in the rooms (src/conduits.js lays them,
+// src/conduitview.js draws them), showing their flow quietly.
 import * as THREE from 'three';
 import { machineGrid, CUBE_SCALE } from './machines.js';
 import { COLOR, MAT } from './voxels.js';
+import { conduitsFor } from './conduits.js';
+import { ConduitView } from './conduitview.js';
 
 const LOW = 0.45, // height of a cut-down wall
   SILL = 1.0, // glass walls: solid up to here
@@ -97,6 +101,7 @@ export class ShipView {
     }
   }
   dispose() {
+    if (this.conduits) this.conduits.dispose();
     this.scene.remove(this.group);
     this.group.traverse(o => o.geometry && o.geometry.dispose());
   }
@@ -516,6 +521,10 @@ export class ShipView {
       });
       this.walls.instanceColor.needsUpdate = true;
     }
+    // the conduits (src/conduitview.js): laid from the systems' links the first time they are known
+    if (!this.conduits)
+      this.conduits = new ConduitView(this.group, this.map, conduitsFor(this.map, sys.links()), this.solid);
+    this.conduits.update(sys, dt, tint, dim);
     // machines: lamps on while it has power and is whole; a broken one darker all over; all dimmed with their room
     for (const p of this.parts) {
       const n = p.id && nodes.get(p.id),
