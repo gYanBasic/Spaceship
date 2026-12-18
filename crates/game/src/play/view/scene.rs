@@ -216,7 +216,6 @@ pub fn follow_map(
 /// The camera in the deep room and the great hall: the hall's lighting, as crate::viewer sets it up.
 fn place_camera(commands: &mut Commands, off: Option<&Off>, env: Option<&EnvCube>) {
     let on = |name: &str| off.is_none_or(|o| o.on(name));
-    let low = hall::srgb(look::FOG_LOW);
     let high = hall::srgb(look::FOG_HIGH);
     let mut e = commands.spawn((
         Camera3d::default(),
@@ -298,13 +297,8 @@ fn place_camera(commands: &mut Commands, off: Option<&Off>, env: Option<&EnvCube
         });
     }
     if on("haze") {
-        e.insert(Haze {
-            world_from_clip: Mat4::IDENTITY,
-            cam: Vec4::new(0.0, 0.0, 0.0, look::DENSITY),
-            low: Vec4::new(low.red, low.green, low.blue, look::FOG_FROM),
-            high: Vec4::new(high.red, high.green, high.blue, look::FOG_TO),
-            gain: Vec4::new(look::LIFT, look::LIFT, 1.0, 0.0),
-        });
+        // the same haze as the look test's viewer
+        e.insert(Haze::hall());
     }
 }
 
