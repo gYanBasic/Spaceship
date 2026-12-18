@@ -17,3 +17,7 @@ half = "2"
 [features]
 # for fast dev rebuilds: cargo run -p game --features dev
 dev = ["bevy/dynamic_linking"]
+
+[dev-dependencies]
+# contact sheets in the greybox example
+image = { version = "0.25", default-features = false, features = ["png"] }

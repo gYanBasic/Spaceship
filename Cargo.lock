@@ -3084,6 +3084,7 @@ dependencies = [
  "bevy_egui",
  "bevy_renet",
  "half",
+ "image",
  "renet",
  "serde_json",
  "sim",
