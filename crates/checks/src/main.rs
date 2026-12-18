@@ -9,6 +9,9 @@ mod face;
 mod giant;
 mod hug;
 mod idle;
+mod mobwalk;
+mod pack;
+mod robots;
 mod same;
 
 type Check = fn() -> Result<(), String>;
@@ -25,6 +28,9 @@ const CHECKS: &[(&str, Check, &str)] = &[
     ("hug", hug::run, "swings while pressed against the monster"),
     ("idle", idle::run, "the monster is never marked unless the player attacks"),
     ("giant", giant::run, "the giant alone: walks to a still target, faces it and attacks, 20 s"),
+    ("robots", robots::run, "a minute against six robots: kills per minute by weapon and skill"),
+    ("pack", pack::run, "six awake robots and a fighter who does not fight back"),
+    ("mobwalk", mobwalk::run, "six robots woken around a still fighter: do they come, and what do they do"),
 ];
 
 fn main() {
