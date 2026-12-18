@@ -15,6 +15,7 @@ Open `index.html` with a double-click. One fighter, one giant and a pack of smal
 | Space | dodge |
 | Shift | slow motion |
 | T | new monster, any time |
+| L | how the fighter is drawn: mature (finer cubes, adult build; the default) or classic |
 | Tab / R / P | tune / reset / pause |
 
 ## The ship
@@ -32,6 +33,13 @@ The fighter has no health and cannot die. It can be knocked down or lose its swo
 The giant does have health, shown at the top. The last blow depends on the weapon: the sword cuts clean through, far past the tip of the blade; the mallet breaks what it hits into pieces; the laser burns a hole right through.
 
 Fire, plasma and laser are red with a white-hot core. Cyan is only the shield.
+
+## The fighter's look
+
+L switches between two ways of drawing the same fighter. Both move and fight exactly alike; only the picture differs.
+
+- **Mature** (default): cubes a third the size, a smaller head with a narrow sensor line for an eye, shoulders drawn closer in, limbs that taper, pale plates over a dark frame, and a few thin lines of light along the seams. The shapes are `matureGrids` in `src/voxels.js`. The simulation's shoulder joints are wider than an adult's, so the view draws each shoulder nearer the middle and bends the arm again to the same hand (`bendArm` in `src/view.js`).
+- **Classic**: the fighter's own cubes, as the simulation sees them.
 
 ## Sticky mines
 

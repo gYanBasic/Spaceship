@@ -47,6 +47,7 @@ Treat these as standing decisions.
 ## Controls
 
 WASD move, mouse aim, 1/2/3/4 or X weapon, left click attack (hold to repeat), right click block (not the gun), Q thrust (sword) or leap slam (mallet), E loaded move (bash, crushing blow, beam) or, with mines, set them all off, F stroke direction (auto, sideways, downward), O ship systems overlay (in the ship), Space dodge, Shift slow motion, T new monster, R reset, P pause, Tab tuning panel, wheel zoom.
+- The same day: a **mature look** for the fighter, drawing only (key L; default mature), merged into main. `node tools/check.mjs film-look` (with `LOOK=classic` or `LOOK=mature`) films matched shots. `same` is unchanged. The user prefers it; the robots and the giant are to follow in the same style.
 
 ## Where things are
 
@@ -62,6 +63,7 @@ WASD move, mouse aim, 1/2/3/4 or X weapon, left click attack (hold to repeat), r
 | `src/monster.js` | The giant: balance, limbs, attacks (`strike`, `stepMonster`), decisions (`choose`), side guard, getting up |
 | `src/gait.js`, `src/ragdoll.js`, `src/voxels.js` | Walking, limp joints, cube shapes |
 | `src/view.js`, `src/plasma.js`, `src/sound.js` | Drawing, fire and shield, sound. They only react to events from the simulation |
+| `matureGrids` in `src/voxels.js`, `shape` and `bendArm` in `src/view.js` | The fighter's mature look (key L, the default): finer drawing-only shapes and narrower drawn shoulders. The simulation never sees them, so `same` is unchanged |
 | `src/main.js`, `src/page.html` | Input, target lock, text lines, panels, freeze on impact; in a shared game, sends input and draws the mirror |
 | `src/drive.js` | `Driver`: one player's keys and mouse turned into orders for their fighter. The page and the host both use it, so they decide alike |
 | `src/net.js` | A shared game: `encodeState` (host: state to bytes, only what each player lacks, kept in a `Seen`), `readIntent`, and `Mirror` (page: a stand-in for the simulation that the view draws) |
@@ -174,6 +176,7 @@ node tools/out/trial.mjs slam tail '{"force":0.2}'
 
 - Newest (18 December 2026): **the ship's systems in play** (Alpha 0.1, step 2, second half). Weapons hit machines and locked doors through shields and armour (`machine` events, text lines); no access cards: the reactor chamber door is held by `lock_chamber` (on the breaker's power, under the reactor shield), the gravity cage door by the breaker, and both doors can be forced; robots in the ship come out of the fabricator, which haulers feed from the scrap pile while the hold's charger has power; the systems snapshot reaches the second player; O shows the flow overlay with a legend; rooms go dark when shed, machines show health and shields. Checks: `systems`, `rooms` (doors, weapons on machines, fabricator, mirror), `film-overlay`.
 - Before that, the same day: **rooms** (Alpha 0.1, step 2, first half). `map: 'ship'` loads `data/rooms.json`: fabrication bay (players start here), reactor room with a glass-walled reactor core and a locked coolant and power chamber (pump, breaker), the shaft with a locked gravity cage, the cargo hold (robots, crates, scrap). Unbreakable walls; the giant and robots route through doors; bolts, beam and mines stop at walls (mines stick to them) and walls shelter things from a blast; a cutaway lowers walls between the camera and the fighter; each area has its own style (engineering, production, maintenance, storage) kept as data. The page and the shared game use the ship; the arena stays the default for checks and is byte-for-byte unchanged (`same`).
+- The same day: a **mature look** for the fighter, drawing only (key L; default mature), merged into main. `node tools/check.mjs film-look` (with `LOOK=classic` or `LOOK=mature`) films matched shots. `same` is unchanged. The user prefers it; the robots and the giant are to follow in the same style.
 - Newest (18 December 2026): **two players** (Alpha 0.1, step 1). The simulation holds a crew of fighters. `tools/host.mjs` runs the fight in Node and serves the page; each player's page sends input and draws what the host sends. Pieces of a robot that lose cubes to a laser or mine are now redrawn (they kept their old cubes before). Git set up here (local only, no remote).
 - Before that, the same day: sticky mines, the fourth weapon (`src/mines.js`, key 4). Robot debris now flies off rust coloured, not violet.
 - Before that, the same day: small zombie robots (`src/zombies.js`); Q is now thrust for the sword and leap slam only for the mallet; the gun has no block and no Q; fire, plasma and laser are red with a white core; arms follow smoothly (elbow memory in `knee`, `follow` in `src/math.js`, a fixed wrist lead in over strokes), so the overhead mallet no longer twists the hands. The thrust lines up on the nearest body ahead (`lineUp`), so it no longer passes between the giant's legs.
@@ -216,7 +219,6 @@ Before that:
 ## Open with the user
 
 - Feedback on the robots, thrust, colours and the mallet hand fix (opened for them on 18 December 2026), and on the sticky mines.
-- A mature look for the fighter (drawing only, key L) is on branch `worktree-agent-adaef57f42c4d7aec` (commit a646d68), not merged; the user is examining it.
 - The game is heading toward a ship ARPG; the design is in the Claude Docs doc "VoxelClash game design" (https://claude.ai/artifact/SGLx1JW2T23S9CU1BsC7Tr). Alpha 0.1 build order is there; step 1 (two players) is done, step 2 (rooms, systems graph, overlay) is done.
 
 ## Ideas mentioned, not requested

@@ -1,6 +1,6 @@
 // Everything you see. Rules: few flat colours, hard shadows; red with a white core means heat (fire, plasma, laser), cyan is the shield, nothing else.
 import * as THREE from 'three';
-import { V, COLOR, MAT } from './voxels.js';
+import { V, COLOR, MAT, matureGrids, SHOULDER } from './voxels.js';
 import { Weapon, Shield, Flares } from './plasma.js';
 import { Arms } from './armsview.js';
 import { ShipView, SHIP_SKY } from './shipview.js';
@@ -51,9 +51,67 @@ const FACES = [
   ],
 ];
 const LIN = COLOR.map(c => new THREE.Color(c));
+const GLOW = -1e6; // a heat time no cut can have: the shader draws these faces as a thin line of light
+
+// The fighter's finer body for the mature look, made once; drawing only.
+let fine = null;
+const fineGrid = role => (fine ||= matureGrids())[role];
+
+// The mature look draws each shoulder closer in than the simulation's joint, as on an adult, and bends the arm again
+// from there to the same hand. The shoulder slides back out only as far as a stretched arm needs to reach. Drawing only.
+const UPPER = 0.47,
+  LOWER = 0.6,
+  WIDE = 0.47,
+  B = [0, 1, 2, 3, 4, 5].map(() => new THREE.Vector3()),
+  BQ = new THREE.Quaternion(),
+  YUP = new THREE.Vector3(0, 1, 0);
+function bendArm(T, U, A, side) {
+  const [near, out, hand, s, e, v] = B,
+    reach = UPPER + LOWER - 0.002;
+  near
+    .set(side * SHOULDER, 0.56, 0)
+    .applyQuaternion(T.quaternion)
+    .add(T.position);
+  out
+    .set(side * WIDE, 0.56, 0)
+    .applyQuaternion(T.quaternion)
+    .add(T.position)
+    .sub(near);
+  hand.set(0, -LOWER, 0).applyQuaternion(A.quaternion).add(A.position);
+  // the nearest shoulder on the line from near to the joint that still reaches the hand: solve |near + t out - hand| = reach
+  s.copy(near).sub(hand);
+  const a = out.lengthSq(),
+    b = 2 * out.dot(s),
+    c = s.lengthSq() - reach * reach;
+  let t = 0;
+  if (c > 0) {
+    const disc = b * b - 4 * a * c;
+    t = disc < 0 ? 1 : Math.min(1, Math.max(0, (-b - Math.sqrt(disc)) / (2 * a)));
+  }
+  s.copy(near).addScaledVector(out, t);
+  // the elbow: same lengths, bent the same way as before
+  const d = Math.min(reach, Math.max(LOWER - UPPER + 0.01, s.distanceTo(hand))),
+    x = (UPPER * UPPER - LOWER * LOWER + d * d) / (2 * d),
+    h = Math.sqrt(Math.max(0, UPPER * UPPER - x * x));
+  hand.sub(s).normalize();
+  v.copy(A.position).sub(s);
+  v.addScaledVector(hand, -v.dot(hand));
+  if (v.lengthSq() < 1e-8) v.set(0, 0, 1).applyQuaternion(T.quaternion);
+  v.normalize();
+  e.copy(s).addScaledVector(hand, x).addScaledVector(v, h);
+  // turn each piece by the least turn that points it the new way
+  const hd = B[2].set(0, -LOWER, 0).applyQuaternion(A.quaternion).add(A.position);
+  v.copy(YUP).applyQuaternion(U.quaternion);
+  U.quaternion.premultiply(BQ.setFromUnitVectors(v, out.copy(s).sub(e).normalize()));
+  U.position.copy(s);
+  v.copy(YUP).applyQuaternion(A.quaternion);
+  A.quaternion.premultiply(BQ.setFromUnitVectors(v, out.copy(e).sub(hd).normalize()));
+  A.position.copy(e);
+}
 
 function partGeometry(g) {
-  const pos = [],
+  const S = g.s || V, // cube size: drawing-only grids may be finer
+    pos = [],
     nor = [],
     col = [],
     heat = [],
@@ -75,9 +133,9 @@ function partGeometry(g) {
         const cx = x + 0.5 + N[0] * 0.5 + (U[0] * a + W[0] * b) * 0.5,
           cy = y + 0.5 + N[1] * 0.5 + (U[1] * a + W[1] * b) * 0.5,
           cz = z + 0.5 + N[2] * 0.5 + (U[2] * a + W[2] * b) * 0.5;
-        pos.push((cx - g.ox) * V, (cy - g.oy) * V, (cz - g.oz) * V);
+        pos.push((cx - g.ox) * S, (cy - g.oy) * S, (cz - g.oz) * S);
         nor.push(...N);
-        heat.push(g.heat[i]);
+        heat.push(m === MAT.SEAM ? GLOW : g.heat[i]);
         const q = (u, w) =>
           g.seen(x + N[0] + U[0] * u + W[0] * w, y + N[1] + U[1] * u + W[1] * w, z + N[2] + U[2] * u + W[2] * w)
             ? 1
@@ -116,6 +174,8 @@ export class View {
     this.zoom = 27;
     this.turn = 0.62; // the camera looks in from one corner, so facing pairs never hide each other
     this.shake = 0;
+    this.look = 'mature'; // how the fighter is drawn: 'mature' (finer, adult proportions) or 'classic' (its own cubes). L switches
+
     s.add(new THREE.HemisphereLight(C.sky, 0x54604f, 1.25));
     const sun = (this.sun = new THREE.DirectionalLight(C.sun, 2.7));
     sun.castShadow = true; // sun from the upper left
@@ -183,6 +243,7 @@ export class View {
           float age = uTime - vHeat;
           if (age < 0.16) outgoingLight = vec3(1.0, 0.98, 0.96); else if (age < 0.75) outgoingLight = vec3(1.0, 0.13, 0.05);
           else if (age < 1.7) outgoingLight = vec3(0.6, 0.03, 0.02); else if (age < 3.2) outgoingLight = mix(outgoingLight, vec3(0.2, 0.01, 0.01), 0.75);
+          if (vHeat < -5.0e5) outgoingLight = vec3(1.0, 0.95, 0.84);
           #include <opaque_fragment>`,
         );
     };
@@ -553,6 +614,11 @@ export class View {
     }
   }
 
+  // The cubes a part is drawn from: in the mature look, a whole fighter part uses the finer body; anything else its own cubes.
+  shape(p) {
+    if (this.look !== 'mature' || p.owner !== 'F' || p.grid.count !== p.start) return p.grid;
+    return fineGrid(p.role) || p.grid;
+  }
   // The kit that draws fighter i: the one you play always uses the first, which lights the world.
   slot(i) {
     i = i || 0;
@@ -608,13 +674,16 @@ export class View {
         m.geometry.dispose();
         this.meshes.delete(p);
       }
+    this.ghost.color.setHex(this.look === 'mature' ? COLOR[MAT.SHELL] : 0xf3e9d2);
     for (const p of sim.parts) {
       let m = this.meshes.get(p);
+      const src = this.shape(p);
       if (!m) {
-        m = new THREE.Mesh(partGeometry(p.grid), this.mat);
+        m = new THREE.Mesh(partGeometry(src), this.mat);
         m.castShadow = m.receiveShadow = true;
         m.frustumCulled = false;
         m.ver = p.version;
+        m.src = src;
         this.meshes.set(p, m);
         this.scene.add(m);
         if (p.owner === 'F') {
@@ -625,13 +694,25 @@ export class View {
           g.frustumCulled = false;
           m.add(g);
         } else if (p.owner === 'M' || p.owner === 'Z') m.material = this.foe;
-      } else if (m.ver !== p.version) {
+      } else if (m.ver !== p.version || m.src !== src) {
         m.geometry.dispose();
-        m.geometry = partGeometry(p.grid);
+        m.geometry = partGeometry(src);
         m.ver = p.version;
+        m.src = src;
+        for (const k of m.children) k.geometry = m.geometry; // the see-through copy
       }
       m.position.lerpVectors(p.pp, p.p, a);
       m.quaternion.slerpQuaternions(p.pq, p.q, a);
+    }
+    for (const c of sim.crew || [{ F: sim.F }]) {
+      const P = c.F.parts,
+        T = this.meshes.get(P.torso);
+      if (!T || !T.src.s) continue;
+      for (const n of 'LR') {
+        const U = this.meshes.get(P['uarm' + n]),
+          A = this.meshes.get(P['farm' + n]);
+        if (U && A && U.src.s && A.src.s) bendArm(T, U, A, n === 'L' ? 1 : -1);
+      }
     }
     this.outline(this.marked === 'M' ? sim.M.alive && 'M' : this.marked);
     // each fighter's kit, drawn as if it were the only one: its own weapon, its own shots. The one you play comes first.
@@ -653,7 +734,12 @@ export class View {
       const H = this.meshes.get(c.F.parts.head),
         alert = c.F.threat ? 1 : 0;
       k.eye.visible = !!H;
-      if (H) {
+      if (H && H.src.s) {
+        // the finer head: a narrow sensor line across the visor, a little wider when it notices something
+        k.eye.quaternion.copy(H.quaternion);
+        k.eye.scale.set(alert ? 0.12 : 0.09, alert ? 0.02 : 0.014, 0.02);
+        k.eye.position.set(0, 0.235, 0.122).applyQuaternion(H.quaternion).add(H.position);
+      } else if (H) {
         k.eye.quaternion.copy(H.quaternion);
         k.eye.scale.set(V * (alert ? 3.2 : 1.1), V * (alert ? 0.75 : 0.5), V * 0.5);
         k.eye.position
