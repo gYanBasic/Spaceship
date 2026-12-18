@@ -5,6 +5,9 @@
 //!
 //! To add a check: put `pub fn run() -> Result<(), String>` in src/<name>.rs, add `mod <name>;` and one line to CHECKS.
 mod boot;
+mod mobwalk;
+mod pack;
+mod robots;
 mod same;
 
 type Check = fn() -> Result<(), String>;
@@ -17,6 +20,9 @@ const CHECKS: &[(&str, Check, &str)] = &[
         same::run,
         "the same scripted fight twice gives the same fingerprint",
     ),
+    ("robots", robots::run, "a minute against six robots: kills per minute by weapon and skill"),
+    ("pack", pack::run, "six awake robots and a fighter who does not fight back"),
+    ("mobwalk", mobwalk::run, "six robots woken around a still fighter: do they come, and what do they do"),
 ];
 
 fn main() {
