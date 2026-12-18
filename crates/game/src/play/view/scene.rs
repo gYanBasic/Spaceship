@@ -3,12 +3,25 @@
 //! camera. In the deep room and the great hall the places renderer brings its own lights and haze, and the camera
 //! takes the hall's lighting: tone mapping, glow (bloom), haze that changes with height, light shafts through real
 //! volumetric fog, reflections and ambient occlusion (as crate::viewer sets it up).
+//!
+//! K moves between the maps while the game runs, and the scene follows (`follow_map`): between the arena and the ship
+//! only the field and the background change; to or from a place, the scene is built again for the new map (lights,
+//! field, and the camera's dress: its lens, exposure, tone mapping and effects), and the places renderer builds or
+//! takes down its place, as the `Place` resource says. The camera itself stays the same entity all game long (the
+//! interface's egui context lives on it).
+//!
+//! Deferred or forward: the game keeps Bevy's default, forward, for everything of its own. The places renderer's
+//! surfaces ask for deferred themselves, and the camera in a place has a deferred prepass, so they get screen-space
+//! reflections; the fight's bodies and effects are drawn forward over them, the same in every map. The cost: the
+//! reflections on the hall's satin surfaces show the hall and not the fight (they do not catch the fighters), and the
+//! first frames after a switch between a place and an open map compile pipelines.
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Exposure, Hdr};
+use bevy::core_pipeline::prepass::{DeferredPrepass, DepthPrepass, MotionVectorPrepass, NormalPrepass};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::{CascadeShadowConfigBuilder, VolumetricFog};
-use bevy::material::OpaqueRendererMethod;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{
     DistanceFog, FogFalloff, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
@@ -16,12 +29,14 @@ use bevy::pbr::{
 };
 use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
 use bevy::prelude::*;
+use bevy::render::camera::{MipBias, TemporalJitter};
 
 use super::cam::GameCamera;
 use super::place_of;
-use crate::hall::{self, Off, env::EnvCube, haze::Haze, look};
+use crate::hall::{self, Off, Place, env::EnvCube, haze::Haze, look};
 use crate::play::Start;
-use crate::voxels::{VoxelMaterials, linear};
+use crate::play::plasma::Gain;
+use crate::voxels::linear;
 
 /// The arena's colours (sRGB): the field, the disc, its ring, the far background, the sun and the sky.
 pub mod tint {
@@ -49,6 +64,39 @@ pub struct Field;
 #[derive(Component)]
 pub struct Sun;
 
+/// Marks what the scene spawned for the map shown (lights, field): taken down when it is built again.
+#[derive(Component)]
+pub struct ScenePart;
+
+/// Everything a map puts on the camera, taken off before it is dressed for another (with what those bring along).
+type Dress = (
+    (
+        DistanceFog,
+        Bloom,
+        TemporalAntiAliasing,
+        TemporalJitter,
+        MipBias,
+        ScreenSpaceAmbientOcclusion,
+        ScreenSpaceReflections,
+        VolumetricFog,
+        Haze,
+    ),
+    (
+        GeneratedEnvironmentMapLight,
+        EnvironmentMapLight,
+        hall::env::UsesHallEnv,
+        DepthPrepass,
+        DeferredPrepass,
+        NormalPrepass,
+        MotionVectorPrepass,
+        RenderLayers,
+    ),
+);
+
+/// The map the scene was built for.
+#[derive(Resource, Clone, Default, Debug)]
+pub struct Shown(pub String);
+
 pub fn setup(
     mut commands: Commands,
     start: Option<Res<Start>>,
@@ -58,27 +106,67 @@ pub fn setup(
     mut mats: ResMut<Assets<StandardMaterial>>,
 ) {
     let map = start.map(|s| s.0.map.clone()).unwrap_or_else(|| "arena".into());
-    if place_of(&map).is_some() {
-        place_camera(&mut commands, off.as_deref(), env.as_deref());
+    let cam = commands
+        .spawn((
+            Camera3d::default(),
+            Transform::from_xyz(0.0, 20.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y),
+            Hdr,
+            GameCamera,
+            // the interface draws on this camera, all game long (it is dressed again for each map, never replaced)
+            bevy_egui::PrimaryEguiContext,
+            Name::new("game camera"),
+        ))
+        .id();
+    build(
+        &mut commands,
+        cam,
+        &map,
+        off.as_deref(),
+        env.as_deref(),
+        &mut meshes,
+        &mut mats,
+    );
+}
+
+/// Builds the scene for a map: in a place, the camera dressed in the hall's lighting (the places renderer brings the
+/// place); in the open maps, the camera's poster look, the sun, the sky light and the field.
+fn build(
+    commands: &mut Commands,
+    cam: Entity,
+    map: &str,
+    off: Option<&Off>,
+    env: Option<&EnvCube>,
+    meshes: &mut Assets<Mesh>,
+    mats: &mut Assets<StandardMaterial>,
+) {
+    commands.insert_resource(Shown(map.to_string()));
+    commands.entity(cam).remove::<Dress>();
+    if let Some(place) = place_of(map) {
+        commands.insert_resource(place);
+        // the places' lights and haze are their own: no sky light of the arena's, and the flame's colours lifted as
+        // the hall's exposure is
+        commands.insert_resource(GlobalAmbientLight::default());
+        commands.insert_resource(Gain(look::LIFT));
+        place_camera(commands, cam, off, env);
         return;
     }
+    commands.remove_resource::<Place>();
+    commands.insert_resource(Gain(1.0));
     let ship = map == "ship";
     let bg = background(ship);
     // three.js light intensities times 1000 are lux at EV100 9.7 (see crate::hall::look)
-    commands.spawn((
-        Camera3d::default(),
+    commands.entity(cam).insert((
         Camera {
             clear_color: ClearColorConfig::Custom(bg),
             ..default()
         },
+        Msaa::default(),
         Projection::Perspective(PerspectiveProjection {
             fov: 26f32.to_radians(),
             near: 0.5,
             far: 160.0,
             ..default()
         }),
-        Transform::from_xyz(0.0, 20.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y),
-        Hdr,
         // view.js draws arena and ship with NoToneMapping: flat poster colours.
         Tonemapping::Linear,
         Exposure { ev100: 9.7 },
@@ -101,8 +189,6 @@ pub fn setup(
                 end: 150.0,
             },
         },
-        GameCamera,
-        Name::new("game camera"),
     ));
     // the sun from the upper left, hard shadows
     commands.spawn((
@@ -122,6 +208,7 @@ pub fn setup(
         }
         .build(),
         Sun,
+        ScenePart,
     ));
     // the sky light (a hemisphere light in the JS): sky colour from above, the ground's from below, and between them
     // an even fill
@@ -135,6 +222,7 @@ pub fn setup(
             ..default()
         },
         Transform::from_xyz(0.0, 1.0, 0.0).looking_at(Vec3::ZERO, Vec3::Z),
+        ScenePart,
     ));
     commands.spawn((
         DirectionalLight {
@@ -144,6 +232,7 @@ pub fn setup(
             ..default()
         },
         Transform::from_xyz(0.0, -1.0, 0.0).looking_at(Vec3::ZERO, Vec3::Z),
+        ScenePart,
     ));
     let mid = [
         (sky[0] + below[0]) / 2.0,
@@ -171,6 +260,7 @@ pub fn setup(
             Visibility::Inherited
         },
         Field,
+        ScenePart,
         Name::new("field"),
     ));
 }
@@ -179,26 +269,51 @@ fn background(ship: bool) -> Color {
     srgb(if ship { tint::SHIP_SKY } else { tint::FAR })
 }
 
-/// K moves between the ship and the places, and a game can begin in the arena: between the arena and the ship the
-/// field comes and goes and the background changes (view.js `level`). STAND-IN until the places renderer can be
-/// built and taken down while the game runs: a switch to or from the deep room or the great hall is not followed.
+/// K moves between the ship and the places, and a game can begin in the arena. Between the arena and the ship the
+/// field comes and goes and the background changes (view.js `level`); between the deep room and the great hall the
+/// places renderer changes place under the same camera; to or from a place the scene is built again.
+#[allow(clippy::too_many_arguments)]
 pub fn follow_map(
+    mut commands: Commands,
     seen: Res<super::Seen>,
-    mut last: Local<String>,
-    mut cams: Query<(&mut Camera, Option<&mut DistanceFog>), With<GameCamera>>,
+    mut shown: ResMut<Shown>,
+    off: Option<Res<Off>>,
+    env: Option<Res<EnvCube>>,
+    parts: Query<Entity, With<ScenePart>>,
+    mut cams: Query<(Entity, &mut Camera, Option<&mut DistanceFog>), With<GameCamera>>,
     mut field: Query<&mut Visibility, With<Field>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
 ) {
-    if *last == seen.map || !seen.ready {
+    if shown.0 == seen.map || !seen.ready || seen.map.is_empty() {
         return;
     }
-    let first = last.is_empty();
-    last.clone_from(&seen.map);
-    if first || place_of(&seen.map).is_some() {
+    let (from, to) = (place_of(&shown.0), place_of(&seen.map));
+    if from.is_some() != to.is_some() {
+        let Ok((cam, _, _)) = cams.single() else { return };
+        info!("the scene rebuilt for {} (was {})", seen.map, shown.0);
+        for e in &parts {
+            commands.entity(e).try_despawn();
+        }
+        build(
+            &mut commands,
+            cam,
+            &seen.map,
+            off.as_deref(),
+            env.as_deref(),
+            &mut meshes,
+            &mut mats,
+        );
+        return;
+    }
+    shown.0.clone_from(&seen.map);
+    if let Some(place) = to {
+        commands.insert_resource(place);
         return;
     }
     let ship = seen.map == "ship";
     let bg = background(ship);
-    for (mut cam, fog) in &mut cams {
+    for (_, mut cam, fog) in &mut cams {
         cam.clear_color = ClearColorConfig::Custom(bg);
         if let Some(mut fog) = fog {
             fog.color = bg;
@@ -214,11 +329,11 @@ pub fn follow_map(
 }
 
 /// The camera in the deep room and the great hall: the hall's lighting, as crate::viewer sets it up.
-fn place_camera(commands: &mut Commands, off: Option<&Off>, env: Option<&EnvCube>) {
+fn place_camera(commands: &mut Commands, cam: Entity, off: Option<&Off>, env: Option<&EnvCube>) {
     let on = |name: &str| off.is_none_or(|o| o.on(name));
     let high = hall::srgb(look::FOG_HIGH);
-    let mut e = commands.spawn((
-        Camera3d::default(),
+    let mut e = commands.entity(cam);
+    e.insert((
         Camera {
             clear_color: ClearColorConfig::Custom(Color::from(high)),
             ..default()
@@ -229,26 +344,15 @@ fn place_camera(commands: &mut Commands, off: Option<&Off>, env: Option<&EnvCube
             far: 4000.0,
             ..default()
         }),
-        Transform::from_xyz(0.0, 20.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y),
-        Hdr,
         Msaa::Off,
         Tonemapping::AcesFitted,
         Exposure { ev100: look::EV100 },
-        GameCamera,
         hall::view_layers(),
-        Name::new("game camera"),
     ));
     if on("env")
         && let Some(env) = env
     {
-        e.insert((
-            GeneratedEnvironmentMapLight {
-                environment_map: env.0.clone(),
-                intensity: 1.1 * 1.2 * 2f32.powf(look::EV100),
-                ..default()
-            },
-            hall::env::UsesHallEnv,
-        ));
+        e.insert((hall::env::env_light(env), hall::env::UsesHallEnv));
     }
     if on("bloom") {
         e.insert(Bloom {
@@ -271,6 +375,8 @@ fn place_camera(commands: &mut Commands, off: Option<&Off>, env: Option<&EnvCube
             ..default()
         });
     }
+    // the places' surfaces are deferred: their camera needs the deferred prepass, with or without reflections
+    e.insert((DepthPrepass, DeferredPrepass));
     if on("ssr") {
         e.insert(ScreenSpaceReflections {
             min_perceptual_roughness: 0.0..0.05,
@@ -282,11 +388,6 @@ fn place_camera(commands: &mut Commands, off: Option<&Off>, env: Option<&EnvCube
             use_secant: true,
             edge_fadeout: 0.0..0.12,
         });
-    } else {
-        e.insert((
-            bevy::core_pipeline::prepass::DepthPrepass,
-            bevy::core_pipeline::prepass::DeferredPrepass,
-        ));
     }
     if on("fog") {
         e.insert(VolumetricFog {
@@ -299,25 +400,6 @@ fn place_camera(commands: &mut Commands, off: Option<&Off>, env: Option<&EnvCube
     if on("haze") {
         // the same haze as the look test's viewer
         e.insert(Haze::hall());
-    }
-}
-
-/// In the places the opaque pass is deferred, whose colour buffer stops at white: the bodies' lights (seams, cut
-/// faces, eyes) are drawn forward so they stay brighter than white and glow.
-pub fn fix_glow(
-    start: Option<Res<Start>>,
-    vm: Option<Res<VoxelMaterials>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
-) {
-    let deferred = start.is_some_and(|s| place_of(&s.0.map).is_some());
-    let Some(vm) = vm else { return };
-    if !deferred {
-        return;
-    }
-    for h in std::iter::once(&vm.glow).chain(vm.flick.iter()) {
-        if let Some(mut m) = mats.get_mut(h) {
-            m.opaque_render_method = OpaqueRendererMethod::Forward;
-        }
     }
 }
 

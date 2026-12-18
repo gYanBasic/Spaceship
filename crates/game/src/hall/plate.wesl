@@ -3,7 +3,9 @@
 // side, upright strips round a turned form, each strip a slightly different shade with a fine seam, fading out with
 // distance before the seams could flicker. Stretched shapes carry their plating coordinate in uv.x (in their own
 // metres, worked out when the batch is built) and their height in the unit shape in uv.y; turned forms measure the arc
-// round the axis here. Works for both the forward and the deferred pass.
+// round the axis here. Works for both the forward and the deferred pass. A cut material (PLATE_CUT: the deep room as
+// played) is cut away above a height, as src/deepview.js's clipping plane does; its prepass is cut.wesl. An unlit
+// material (the deep room's rim) shows its own colour.
 
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
@@ -19,6 +21,7 @@ import bevy_pbr::{
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 };
 
 struct Plate {
@@ -26,7 +29,8 @@ struct Plate {
     mode: u32,
     // how strong the plating is, 0 to 1
     strength: f32,
-    _a: f32,
+    // the height above which a cut material is cut away
+    cut: f32,
     _b: f32,
 }
 
@@ -70,6 +74,11 @@ fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+@if(PLATE_CUT) {
+    if in.world_position.y > plate.cut {
+        discard;
+    }
+}
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     pbr_input.material.base_color = vec4(
         plating(in, pbr_input.material.base_color.rgb),
@@ -85,8 +94,13 @@ fn fragment(
     let out = deferred_output(in, pbr_input);
 @if(!PREPASS_PIPELINE)
     var out: FragmentOutput;
-@if(!PREPASS_PIPELINE)
-    out.color = apply_pbr_lighting(pbr_input);
+@if(!PREPASS_PIPELINE) {
+    if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+        out.color = apply_pbr_lighting(pbr_input);
+    } else {
+        out.color = pbr_input.material.base_color;
+    }
+}
 @if(!PREPASS_PIPELINE)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

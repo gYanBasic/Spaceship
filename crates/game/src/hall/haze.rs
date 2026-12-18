@@ -25,9 +25,12 @@ use bevy::{
     transform::TransformSystems,
 };
 
-/// Put on a camera to haze its picture. Colours are linear and already exposed (what reaches the tone mapper).
+/// Put on a camera to haze its picture. Colours are linear and already exposed (what reaches the tone mapper). Taken
+/// off a camera, its bind groups and uniform index go with it in the render world, so the pass stops (a camera of the
+/// game loses its haze when it moves from a place to an open map).
 #[derive(Component, Clone, Copy, ExtractComponent, ShaderType)]
 #[extract_app(RenderApp)]
+#[extract_component_sync_target((Self, HazeBindGroups, DynamicUniformIndex<Haze>))]
 pub struct Haze {
     /// filled in every frame from the camera
     pub world_from_clip: Mat4,
@@ -157,7 +160,7 @@ fn init_pipeline(
 /// One bind group for each of the view's two main textures (the pass reads one and writes the other), remade when
 /// either texture or the depth changes.
 #[derive(Component)]
-struct HazeBindGroups {
+pub struct HazeBindGroups {
     a: (TextureViewId, TextureViewId, BindGroup),
     b: (TextureViewId, TextureViewId, BindGroup),
 }

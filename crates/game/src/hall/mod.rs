@@ -3,6 +3,11 @@
 //! an environment map), lights that glow (emissive colours brighter than white, and bloom), haze that is dusky low and
 //! bright high, light shafts from the roof's opening through real volumetric fog, shadows and ambient occlusion. A
 //! look test after reference #49; nothing here touches the simulation.
+//!
+//! The place shown is the `Place` resource: insert it (or change it, or remove it) at any time, and the renderer
+//! builds the place, or takes the old one down, at the next frame (`follow_place`). Everything it spawns for a place
+//! carries `PlacePart`. The renderer's own materials choose deferred or forward themselves, so it works whatever the
+//! app's `DefaultOpaqueRendererMethod`; a camera that shows a place needs a deferred prepass.
 
 pub mod deep;
 pub mod env;
@@ -14,9 +19,10 @@ use bevy::{
     camera::visibility::RenderLayers,
     light::{CascadeShadowConfigBuilder, FogVolume, NotShadowCaster, VolumetricLight},
     material::OpaqueRendererMethod,
-    pbr::{ExtendedMaterial, MaterialExtension},
+    mesh::MeshVertexBufferLayoutRef,
+    pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
     shader::ShaderRef,
 };
 use shapes::{Batch, Shapes};
@@ -70,7 +76,7 @@ pub mod look {
 /// How each kind takes light: perceptual roughness, metalness, strength of reflections. Satin, not mirror: the large
 /// forms are dark lacquer (little metal), so they stay near-black face on and show the bright haze as a soft sheen
 /// where they turn away (the matte reflections of #49); only the thin blades and rails are polished metal.
-fn surf(k: Kind) -> (f32, f32, f32) {
+pub(crate) fn surf(k: Kind) -> (f32, f32, f32) {
     match k {
         Kind::Struct => (0.42, 0.05, 1.4),
         Kind::Shade => (0.38, 0.05, 1.3),
@@ -107,9 +113,13 @@ pub fn colour(k: Kind, tone: f32) -> [f32; 4] {
 
 /// The plating (plate.wesl) on top of the standard material.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+#[bind_group_data(PlateKey)]
 pub struct Plate {
     #[uniform(100)]
     pub settings: PlateSettings,
+    /// cut away above `settings.cut` (the deep room as played). Only these discard, so every other surface keeps its
+    /// early depth test; give a cut material an alpha mask, so its prepass and shadows run the cut too.
+    pub cuts: bool,
 }
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
@@ -117,8 +127,22 @@ pub struct PlateSettings {
     /// 0: stretched shapes, 1: turned forms, 2: none, 3: metal floor plates
     pub mode: u32,
     pub strength: f32,
-    pub _a: f32,
+    /// the height above which a cut material is cut away
+    pub cut: f32,
     pub _b: f32,
+}
+
+/// The pipelines a plate needs: cut or whole.
+#[repr(C)]
+#[derive(Eq, PartialEq, Hash, Copy, Clone)]
+pub struct PlateKey {
+    cuts: bool,
+}
+
+impl From<&Plate> for PlateKey {
+    fn from(p: &Plate) -> Self {
+        PlateKey { cuts: p.cuts }
+    }
 }
 
 impl MaterialExtension for Plate {
@@ -128,16 +152,40 @@ impl MaterialExtension for Plate {
     fn deferred_fragment_shader() -> ShaderRef {
         "embedded://game/hall/plate.wesl".into()
     }
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://game/hall/cut.wesl".into()
+    }
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if key.bind_group_data.cuts
+            && let Some(f) = descriptor.fragment.as_mut()
+        {
+            f.shader_defs.push("PLATE_CUT".into());
+        }
+        Ok(())
+    }
 }
 
 pub type PlateMaterial = ExtendedMaterial<StandardMaterial, Plate>;
 
-/// Which place the viewer shows.
+/// Which place is shown. Insert, change or remove it to build or take down a place while the app runs.
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Place {
     Hall,
     Deep,
 }
+
+/// Marks everything the places renderer spawned for the place it shows: taken down together when the place changes.
+#[derive(Component)]
+pub struct PlacePart;
+
+/// The place the renderer has built, if any.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Built(pub Option<Place>);
 
 /// Lighting features turned off (to measure their cost): "shadows", "shafts".
 #[derive(Resource, Clone, Default)]
@@ -155,14 +203,18 @@ pub struct PlacesPlugin;
 impl Plugin for PlacesPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "plate.wesl");
+        embedded_asset!(app, "cut.wesl");
         app.init_resource::<Off>()
+            .init_resource::<Built>()
+            .init_resource::<deep::Cut>()
             .add_plugins((
                 MaterialPlugin::<PlateMaterial>::default(),
                 haze::HazePlugin,
                 env::EnvPlugin,
             ))
-            .add_systems(Startup, spawn_place)
-            .add_systems(Update, fly_drones);
+            // from the first frame on, not at startup: the reflections' cameras must come after the app's own, which
+            // bevy_egui takes the first of for the interface
+            .add_systems(Update, (follow_place, fly_drones, deep::apply_cut).chain());
     }
 }
 
@@ -229,9 +281,10 @@ pub fn make_mats(plates: &mut Assets<PlateMaterial>, std: &mut Assets<StandardMa
                         settings: PlateSettings {
                             mode,
                             strength: 1.0,
-                            _a: 0.0,
+                            cut: 0.0,
                             _b: 0.0,
                         },
+                        cuts: false,
                     },
                 }),
             );
@@ -268,24 +321,52 @@ pub fn make_mats(plates: &mut Assets<PlateMaterial>, std: &mut Assets<StandardMa
     }
 }
 
+/// Builds the place asked for when it differs from the one built: takes the old one down (its entities, the drones,
+/// the deep room's materials), builds the new one, and starts capturing its reflections.
 #[allow(clippy::too_many_arguments)]
-fn spawn_place(
-    place: Res<Place>,
+fn follow_place(
+    place: Option<Res<Place>>,
+    mut built: ResMut<Built>,
     off: Res<Off>,
+    parts: Query<Entity, With<PlacePart>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut plates: ResMut<Assets<PlateMaterial>>,
     mut std: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut capture: env::Capturing,
 ) {
-    let mats = make_mats(&mut plates, &mut std);
-    match *place {
-        Place::Hall => spawn_hall(&mut commands, &mut meshes, &mut images, &mats, &off),
-        Place::Deep => deep::spawn_deep(&mut commands, &mut meshes, &mats),
+    let want = place.map(|p| *p);
+    if built.0 == want {
+        return;
     }
+    if let Some(old) = built.0 {
+        for e in &parts {
+            commands.entity(e).try_despawn();
+        }
+        commands.remove_resource::<Drones>();
+        commands.remove_resource::<deep::DeepMats>();
+        info!("{old:?} taken down");
+    }
+    built.0 = want;
+    let eye = want.map(|p| match p {
+        Place::Hall => {
+            let mats = make_mats(&mut plates, &mut std);
+            spawn_hall(&mut commands, &mut meshes, &mut images, &mats, &off)
+        }
+        Place::Deep => deep::spawn_deep(&mut commands, &mut meshes, &mut plates),
+    });
+    capture.restart(&mut commands, &mut images, eye);
 }
 
-fn spawn_hall(commands: &mut Commands, meshes: &mut Assets<Mesh>, images: &mut Assets<Image>, mats: &Mats, off: &Off) {
+/// Builds the great hall; returns where its reflections are seen from.
+fn spawn_hall(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    images: &mut Assets<Image>,
+    mats: &Mats,
+    off: &Off,
+) -> Vec3 {
     let t0 = std::time::Instant::now();
     let scene = hall::scene(49);
     let shapes = Shapes::new();
@@ -335,6 +416,7 @@ fn spawn_hall(commands: &mut Commands, meshes: &mut Assets<Mesh>, images: &mut A
                 Mesh3d(mesh),
                 Transform::default(),
                 Name::new(format!("hall {}", k.name())),
+                PlacePart,
             ));
             if k.lit() {
                 e.insert((MeshMaterial3d(mats.glow.clone()), NotShadowCaster));
@@ -417,6 +499,7 @@ fn spawn_hall(commands: &mut Commands, meshes: &mut Assets<Mesh>, images: &mut A
                 },
                 Visibility::Hidden,
                 env::HiddenWhileCapturing,
+                PlacePart,
             ));
             match mat {
                 MeshMaterial::Plate(m) => e.insert(MeshMaterial3d(m)),
@@ -425,12 +508,6 @@ fn spawn_hall(commands: &mut Commands, meshes: &mut Assets<Mesh>, images: &mut A
         }
     }
     commands.insert_resource(Drones(scene.drones.clone()));
-    // the reflections are seen from the open air above the bridge, halfway to the tower
-    commands.insert_resource(env::EnvEye(Some(Vec3::new(
-        scene.eye[0] as f32,
-        scene.eye[1] as f32,
-        scene.eye[2] as f32,
-    ))));
 
     // light falling through the roof's opening: each shaft of the scene is a column of fog (a density texture, so the
     // rest of the hall stays clear) lit by a spot light far above it, so its light comes down nearly parallel
@@ -454,6 +531,7 @@ fn spawn_hall(commands: &mut Commands, meshes: &mut Assets<Mesh>, images: &mut A
             overlap_proportion: 0.2,
         }
         .build(),
+        PlacePart,
     ));
     info!(
         "hall built in {:.0} ms: {} pieces, {} turned forms, {} triangles",
@@ -462,6 +540,8 @@ fn spawn_hall(commands: &mut Commands, meshes: &mut Assets<Mesh>, images: &mut A
         scene.lathes.len(),
         tris
     );
+    // the reflections are seen from the open air above the bridge, halfway to the tower
+    Vec3::new(scene.eye[0] as f32, scene.eye[1] as f32, scene.eye[2] as f32)
 }
 
 /// Where the sun stands, seen from the middle of the hall (only its direction counts).
@@ -561,6 +641,7 @@ fn spawn_shafts(commands: &mut Commands, images: &mut Assets<Image>, shafts: &[h
             ..default()
         },
         Transform::from_translation(centre).with_scale(size),
+        PlacePart,
     ));
     for b in &beams {
         // a lamp up the shaft's axis, its cone just wider than the shaft where the shaft begins (a narrower cone
@@ -588,6 +669,7 @@ fn spawn_shafts(commands: &mut Commands, images: &mut Assets<Image>, shafts: &[h
             Transform::from_translation(lamp).looking_to(b.down, Vec3::X),
             VolumetricLight,
             RenderLayers::layer(BEAM_LAYER),
+            PlacePart,
         ));
     }
 }

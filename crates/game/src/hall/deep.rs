@@ -1,13 +1,37 @@
 //! Drawing the deep room (src/deepview.js): its solids as boxes, coloured by what they are, with a warm edge along the
-//! pit's rim on each lap. A first pass in plain shapes, as in the JS; it takes the hall's lighting. The JS cuts away
-//! everything more than 3.4 m above the fighter's ground; the viewer has no fighter, so nothing is cut here yet.
+//! pit's rim on each lap. A first pass in plain shapes, as in the JS; it takes the hall's lighting.
+//!
+//! The JS cuts away everything more than 3.4 m above the fighter's ground with a clipping plane, so the laps above
+//! never hide the lap you are on. Here the room has its own materials, which cut themselves away above the height in
+//! `Cut` (in the main pass, the prepass and the shadows, so what is cut leaves no trace): the game sets it from the
+//! fighter (play::deep); the viewer, with no fighter, leaves it unset and the room whole. Unlike three.js's default,
+//! what is cut away casts no shadow either, so the laps above do not darken the lap you are on.
 
 use super::shapes::{Batch, Shapes};
-use super::{Mats, PlateMaterial};
-use bevy::{light::CascadeShadowConfigBuilder, prelude::*};
+use super::{PlacePart, PlateMaterial};
+use bevy::{light::CascadeShadowConfigBuilder, material::OpaqueRendererMethod, pbr::ExtendedMaterial, prelude::*};
 use sim::places::deep;
 use sim::places::hall::Shape;
 use std::collections::BTreeMap;
+
+/// Where the deep room is cut away: everything above this height (src/deepview.js's clipping plane). None: whole.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Debug)]
+pub struct Cut(pub Option<f32>);
+
+/// The height a whole room is "cut" at: above anything in it (finite, so the material keeps its pipelines).
+const WHOLE: f32 = 1.0e6;
+
+/// Marks the deep room's meshes (its solids and its rim).
+#[derive(Component)]
+pub struct DeepRoom;
+
+/// The deep room's own materials, which the cut is applied to, and the height they were last cut at.
+#[derive(Resource)]
+pub struct DeepMats {
+    body: Handle<PlateMaterial>,
+    rim: Handle<PlateMaterial>,
+    at: f32,
+}
 
 /// Colours of each kind: the piece and its edge (src/deepview.js LOOK).
 fn look(kind: &str) -> (u32, u32) {
@@ -24,7 +48,54 @@ fn lin(hex: u32) -> [f32; 4] {
     [c.red, c.green, c.blue, 1.0]
 }
 
-pub fn spawn_deep(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &Mats) {
+/// The room's two materials: the solids, satin as the hall's structure, and the rim's light, its own colour brighter
+/// than white (drawn forward, as the hall's lights). Both double-sided, as the JS's: where the room is cut, you look
+/// into the pieces. Both masked, so the cut runs in their prepass and shadows too.
+fn materials(plates: &mut Assets<PlateMaterial>) -> (Handle<PlateMaterial>, Handle<PlateMaterial>) {
+    let (rough, metal, refl) = super::surf(sim::places::hall::Kind::Struct);
+    let cut = |base: StandardMaterial, mode: u32| ExtendedMaterial {
+        base: StandardMaterial {
+            double_sided: true,
+            cull_mode: None,
+            alpha_mode: AlphaMode::Mask(0.5),
+            ..base
+        },
+        extension: super::Plate {
+            settings: super::PlateSettings {
+                mode,
+                strength: 1.0,
+                cut: WHOLE,
+                _b: 0.0,
+            },
+            cuts: true,
+        },
+    };
+    let body = plates.add(cut(
+        StandardMaterial {
+            base_color: Color::WHITE,
+            perceptual_roughness: rough,
+            metallic: metal,
+            reflectance: 0.5 * refl,
+            opaque_render_method: OpaqueRendererMethod::Deferred,
+            ..default()
+        },
+        0,
+    ));
+    let lift = super::look::LIFT;
+    let rim = plates.add(cut(
+        StandardMaterial {
+            base_color: Color::linear_rgb(lift, lift, lift),
+            unlit: true,
+            opaque_render_method: OpaqueRendererMethod::Forward,
+            ..default()
+        },
+        2,
+    ));
+    (body, rim)
+}
+
+/// Builds the deep room; returns where its reflections are seen from.
+pub fn spawn_deep(commands: &mut Commands, meshes: &mut Assets<Mesh>, plates: &mut Assets<PlateMaterial>) -> Vec3 {
     let shapes = Shapes::new();
     let cube = shapes.get(Shape::Box);
     let solids = deep::solids();
@@ -65,17 +136,28 @@ pub fn spawn_deep(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &Mat
             );
         }
     }
+    let (body, rim_mat) = materials(plates);
     for (kind, batch) in by_kind {
-        let m: Handle<PlateMaterial> = mats.part[&sim::places::hall::Kind::Struct].clone();
         commands.spawn((
             Mesh3d(meshes.add(batch.mesh())),
-            MeshMaterial3d(m),
+            MeshMaterial3d(body.clone()),
             Name::new(format!("deep {kind}")),
+            DeepRoom,
+            PlacePart,
         ));
     }
-    commands.spawn((Mesh3d(meshes.add(rim.mesh())), MeshMaterial3d(mats.glow.clone())));
-    // the room's reflections, seen from the middle above the pit
-    commands.insert_resource(super::env::EnvEye(Some(Vec3::new(0.0, 1.6, 0.0))));
+    commands.spawn((
+        Mesh3d(meshes.add(rim.mesh())),
+        MeshMaterial3d(rim_mat.clone()),
+        Name::new("deep rim"),
+        DeepRoom,
+        PlacePart,
+    ));
+    commands.insert_resource(DeepMats {
+        body,
+        rim: rim_mat,
+        at: WHOLE,
+    });
     commands.spawn((
         DirectionalLight {
             illuminance: 2600.0,
@@ -91,5 +173,23 @@ pub fn spawn_deep(commands: &mut Commands, meshes: &mut Assets<Mesh>, mats: &Mat
             overlap_proportion: 0.2,
         }
         .build(),
+        PlacePart,
     ));
+    // the room's reflections, seen from the middle above the pit
+    Vec3::new(0.0, 1.6, 0.0)
+}
+
+/// Moves the deep room's cut to the height asked for in `Cut`.
+pub fn apply_cut(cut: Res<Cut>, mats: Option<ResMut<DeepMats>>, mut plates: ResMut<Assets<PlateMaterial>>) {
+    let Some(mut mats) = mats else { return };
+    let at = cut.0.unwrap_or(WHOLE);
+    if at == mats.at {
+        return;
+    }
+    mats.at = at;
+    for h in [&mats.body, &mats.rim] {
+        if let Some(mut m) = plates.get_mut(h) {
+            m.extension.settings.cut = at;
+        }
+    }
 }

@@ -237,6 +237,10 @@ struct Parts {
     hub: Handle<Mesh>,
 }
 
+/// The blade's red light in the deep room and the great hall: how strong, against the arena's, and how far it reaches.
+const PLACE_LAMP: f32 = 0.2;
+const PLACE_REACH: f32 = 3.0;
+
 pub struct PlasmaPlugin;
 
 impl Plugin for PlasmaPlugin {
@@ -539,6 +543,7 @@ fn weapons(
         .unwrap_or(Vec3::new(0.0, 20.0, 20.0));
     let (dt, now) = (seen.dt, seen.time);
     let heat = seen.heat.max(0.08) as f32;
+    let place = super::view::place_of(&seen.map).is_some();
     while kits.0.len() < seen.crew.len() {
         let k = new_kit(&mut commands, &parts, &mut meshes, &mut fires, &mut shields, gain.0);
         kits.0.push(k);
@@ -592,12 +597,16 @@ fn weapons(
                 k.last = Some(mid);
             }
             let glow = 0.25 + 0.4 * heat.min(1.5) + k.power * 0.5;
+            // the places are exposed brighter (the lift) and their floors are satin metal, which showed the full light
+            // as a hard red patch under the blade: there it is a glow round the blade, not a lamp
+            let (lamp, reach) = if place { (PLACE_LAMP, PLACE_REACH) } else { (1.0, 4.0) };
             for (n, l) in k.lights.iter().enumerate() {
                 if let Ok((mut t, _)) = tf.get_mut(*l) {
                     t.translation = a.lerp(b, if n == 0 { 0.3 } else { 0.78 });
                 }
                 if let Ok(mut l) = lights.get_mut(*l) {
-                    l.intensity = glow * 12000.0 * lit_by;
+                    l.intensity = glow * 12000.0 * lit_by * lamp;
+                    l.range = reach;
                 }
             }
             if let Some(mut m) = fires.get_mut(&k.fire_mat) {

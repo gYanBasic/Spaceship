@@ -4,7 +4,11 @@
 //! else.
 //!
 //! The deep room and the great hall are drawn by the places renderer (crate::hall): the view only adds the fight and
-//! a camera with the hall's lighting. The ship's rooms are drawn by play::ship.
+//! a camera with the hall's lighting, and tells the renderer which place to show (scene::follow_map), so K can move
+//! between all the maps while the game runs. The ship's rooms are drawn by play::ship.
+//!
+//! For test runs, `VOXELCLASH_TOUR=<dir>[,<presses>]` takes a picture of the window into dir once the view has
+//! settled, then presses K and takes another, `presses` times (none by default), then quits (see `tour`).
 //!
 //! Reading the sim happens in one place, `sync::read`, which fills `Seen`; everything else draws from `Seen`.
 pub mod bits;
@@ -15,7 +19,6 @@ pub mod rim;
 pub mod scene;
 pub mod sync;
 
-use bevy::pbr::DefaultOpaqueRendererMethod;
 use bevy::prelude::*;
 
 use super::{Play, Start};
@@ -90,14 +93,13 @@ impl Plugin for ViewPlugin {
             .get_resource::<Start>()
             .map(|s| s.0.map.clone())
             .unwrap_or_default();
-        // the deep room and the great hall: the places renderer, with its real lighting (deferred, so screen-space
-        // reflections see the hall's surfaces)
+        // the deep room and the great hall: the places renderer, with its real lighting, ready for K to reach them
+        // from any map; it builds the place the game starts in at startup
         if let Some(place) = place_of(&map) {
-            app.insert_resource(place)
-                .insert_resource(DefaultOpaqueRendererMethod::deferred());
-            if !app.is_plugin_added::<PlacesPlugin>() {
-                app.add_plugins(PlacesPlugin);
-            }
+            app.insert_resource(place);
+        }
+        if !app.is_plugin_added::<PlacesPlugin>() {
+            app.add_plugins(PlacesPlugin);
         }
         if !app.is_plugin_added::<VoxelsPlugin>() {
             app.add_plugins(VoxelsPlugin);
@@ -115,13 +117,14 @@ impl Plugin for ViewPlugin {
                     .chain()
                     .in_set(Play::Draw),
             )
+            .init_resource::<scene::Shown>()
             .add_systems(Startup, (scene::setup, bits::setup, parts::setup, rim::setup))
-            .add_systems(PostStartup, scene::fix_glow)
             .add_systems(Update, sync::read.in_set(ViewSet::Read))
             .add_systems(Update, (clock, parts::sync, parts::eyes).chain().in_set(ViewSet::Parts))
             .add_systems(Update, (react, scene::follow_map).in_set(ViewSet::React))
             .add_systems(Update, (cam::controls, cam::follow).chain().in_set(ViewSet::Camera))
             .add_systems(Update, (bits::draw, rim::draw).in_set(ViewSet::Draw));
+        tour::plugin(app);
     }
 }
 
@@ -244,5 +247,141 @@ fn react(
             "step" if e.n("v") > 2.0 => bits.dust(e.p("p"), 2, 1.4, dice),
             _ => {}
         }
+    }
+}
+
+/// Test runs (`VOXELCLASH_TOUR=<dir>[,<presses>[,walk]]`): once the view has settled, a picture of the window into
+/// dir, then K pressed (as the keyboard would) and another picture when the new map has settled, `presses` times, then
+/// the app quits. With `walk`, after the first picture the fighter walks towards the middle for a moment (in the deep
+/// room: off the ramp into the pit, so the cut follows it down) and a second picture is taken.
+mod tour {
+    use super::{Play, Seen};
+    use crate::play::Game;
+    use bevy::input::InputSystems;
+    use bevy::prelude::*;
+    use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+    use bevy::window::PrimaryWindow;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Seconds to wait after a switch: pipelines compile, the reflections are captured (150 frames), shadows settle.
+    const SETTLE: f32 = 9.0;
+    /// Seconds the fighter walks with `walk`.
+    const WALK: f32 = 1.6;
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Step {
+        Settle,
+        Saving,
+        Walking,
+        Done,
+    }
+
+    #[derive(Resource)]
+    struct Tour {
+        dir: PathBuf,
+        presses: u32,
+        walk: bool,
+        shots: u32,
+        step: Step,
+        since: f32,
+        release: bool,
+        saved: Arc<AtomicBool>,
+    }
+
+    pub fn plugin(app: &mut App) {
+        let Ok(v) = std::env::var("VOXELCLASH_TOUR") else {
+            return;
+        };
+        let mut it = v.split(',');
+        let dir = PathBuf::from(it.next().unwrap_or("tour"));
+        let presses = it.next().and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+        let walking = it.next().is_some_and(|w| w.trim() == "walk");
+        std::fs::create_dir_all(&dir).expect("make the tour's folder");
+        app.insert_resource(Tour {
+            dir,
+            presses,
+            walk: walking,
+            shots: 0,
+            step: Step::Settle,
+            since: 0.0,
+            release: false,
+            saved: Arc::new(AtomicBool::new(false)),
+        })
+        .add_systems(PreUpdate, drive.after(InputSystems))
+        .add_systems(Update, hold_walk.after(Play::Input).before(Play::Step));
+    }
+
+    fn drive(
+        mut commands: Commands,
+        time: Res<Time<Real>>,
+        seen: Res<Seen>,
+        mut tour: ResMut<Tour>,
+        mut keys: ResMut<ButtonInput<KeyCode>>,
+        mut windows: Query<&mut Window, With<PrimaryWindow>>,
+        mut exit: MessageWriter<AppExit>,
+    ) {
+        if tour.release {
+            keys.release(KeyCode::KeyK);
+            tour.release = false;
+        }
+        tour.since += time.delta_secs();
+        match tour.step {
+            // a minimized window gives a picture one pixel wide: bring it back and wait a little
+            Step::Settle
+                if tour.since >= SETTLE
+                    && let Ok(mut w) = windows.single_mut()
+                    && w.physical_width() < 2 =>
+            {
+                warn!("tour: the window is minimized; restoring it");
+                w.set_minimized(false);
+                tour.since = SETTLE - 2.0;
+            }
+            Step::Settle if tour.since >= SETTLE && seen.ready => {
+                let path = tour.dir.join(format!("{}-{}.png", tour.shots, seen.map));
+                info!("tour: picture {}", path.display());
+                let flag = tour.saved.clone();
+                commands
+                    .spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(path))
+                    .observe(move |_: On<ScreenshotCaptured>| flag.store(true, Ordering::SeqCst));
+                tour.step = Step::Saving;
+                tour.since = 0.0;
+            }
+            Step::Saving if tour.saved.swap(false, Ordering::SeqCst) => {
+                tour.shots += 1;
+                tour.since = 0.0;
+                if tour.walk && tour.shots == 1 {
+                    tour.step = Step::Walking;
+                } else if tour.shots <= tour.presses {
+                    keys.press(KeyCode::KeyK);
+                    tour.release = true;
+                    tour.step = Step::Settle;
+                } else {
+                    info!("tour: done, {} pictures", tour.shots);
+                    exit.write(AppExit::Success);
+                    tour.step = Step::Done;
+                }
+            }
+            Step::Walking if tour.since >= WALK => {
+                tour.walk = false;
+                tour.step = Step::Settle;
+                tour.since = SETTLE * 0.5;
+            }
+            _ => {}
+        }
+    }
+
+    /// Holds the fighter's walk towards the middle while the tour walks.
+    fn hold_walk(tour: Res<Tour>, mut game: ResMut<Game>) {
+        if tour.step != Step::Walking {
+            return;
+        }
+        let me = game.me;
+        let p = game.sim.crew[me].f.pos;
+        let to = sim::math::V3::new(-p.x, 0.0, -p.z);
+        let l = (to.x * to.x + to.z * to.z).sqrt().max(1e-6);
+        game.held[me].wish = sim::math::V3::new(to.x / l, 0.0, to.z / l);
     }
 }

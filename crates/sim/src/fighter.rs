@@ -1893,6 +1893,24 @@ impl Sim {
         let f = self.f();
         f.block && f.up && ["guard", "recover", "windup", "raise"].contains(&f.mode)
     }
+    /// Whether crew member c's blade bites now: the sim's `striking`, for any fighter rather than the bound one (the
+    /// view draws every fighter's strike).
+    pub fn striking_of(&self, c: usize) -> bool {
+        let f = &self.crew[c].f;
+        f.up && f.grip >= 1.0
+            && (f.mode == "swing"
+                || f.mode == "chop"
+                || (f.mode == "leap" && f.fell)
+                || (f.mode == "thrust" && f.jab > 0.2)
+                || (f.mode == "recover" && f.t < 0.05 && f.struck))
+    }
+    /// The stretch of crew member c's weapon that can touch things, with the weapon at p, q: the sim's `blade`, for any
+    /// fighter rather than the bound one (the view passes the weapon's pose between two steps).
+    pub fn blade_of(&self, c: usize, p: V3, q: Q4) -> [V3; 2] {
+        let d = Z.apply_quaternion(q);
+        let [a, b] = arms::arm(self.crew[c].f.arm).ends;
+        [p.add_scaled(d, a), p.add_scaled(d, b)]
+    }
     pub fn move_shield(&mut self, dt: f64) {
         let held = self.blocking();
         let w = self.who;
@@ -2492,5 +2510,56 @@ impl Sim {
         for p in steps {
             self.emit("step", ev!["p" => p, "v" => pace]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::drive::{Driver, Held};
+    use crate::sim::{Cfg, Sim};
+
+    /// `striking_of` and `blade_of` say for any crew member what `striking` and `blade` say for the bound one, through
+    /// a fight where one of two fighters swings.
+    #[test]
+    fn any_fighter_strikes_as_the_bound_one() {
+        let mut sim = Sim::new(Cfg {
+            players: 2,
+            mobs: 0,
+            ..Cfg::default()
+        });
+        let n = sim.crew.len();
+        assert_eq!(n, 2);
+        let mut drivers = vec![Driver::new(); n];
+        let held = vec![Held::default(); n];
+        let mut struck = false;
+        for k in 0..480 {
+            if k % 120 == 30 {
+                sim.bind(1);
+                drivers[1].press(&mut sim, "attack", Some(false));
+            }
+            for c in 0..n {
+                sim.bind(c);
+                drivers[c].steer(&mut sim, &held[c]);
+            }
+            sim.bind(0);
+            sim.step();
+            for c in 0..n {
+                sim.bind(c);
+                let s = &sim.crew[c].s;
+                let (p, q) = (s.p, s.q);
+                assert_eq!(sim.striking_of(c), sim.striking(), "crew {c} at step {k}");
+                assert_eq!(sim.blade_of(c, p, q), sim.blade(p, q), "crew {c} at step {k}");
+                struck |= c == 1 && sim.striking_of(c);
+            }
+            sim.bind(0);
+            // the bound one is asked about the other too
+            assert_eq!(sim.striking_of(1), {
+                sim.bind(1);
+                let s = sim.striking();
+                sim.bind(0);
+                s
+            });
+        }
+        assert!(struck, "the second fighter never struck");
     }
 }
