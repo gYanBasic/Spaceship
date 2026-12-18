@@ -6,6 +6,9 @@
 //!
 //! Until the capture is ready (and as the light the capture cameras themselves see) there is a drawn stand-in: the
 //! haze's gradient with the dark tower and the bright roof opening.
+//!
+//! Each time a place is built the capture starts again (`Capturing::restart`): the cameras using the place's
+//! environment filter it again until the new capture is done.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -13,8 +16,9 @@ use bevy::{
     core_pipeline::{
         prepass::{DeferredPrepass, DepthPrepass},
         schedule::camera_driver,
-        tonemapping::Tonemapping,
+        tonemapping::{DebandDither, Tonemapping},
     },
+    ecs::system::SystemParam,
     prelude::*,
     render::{
         RenderApp,
@@ -52,6 +56,8 @@ pub struct EnvCapture {
     pub cube: Handle<Image>,
     pub frames: u32,
     pub done: bool,
+    /// frames since it was done
+    pub after: u32,
 }
 
 /// Things left out of the reflections (the drones), shown once the capture is done.
@@ -66,9 +72,15 @@ struct FaceCamera;
 #[derive(Component)]
 pub struct UsesHallEnv;
 
-/// Where the reflections are seen from, if a capture is wanted.
-#[derive(Resource, Clone, Copy)]
-pub struct EnvEye(pub Option<Vec3>);
+/// How a camera of the places takes their environment: filtered from the captured cube while the capture runs (and
+/// a few frames more), then kept.
+pub fn env_light(cube: &EnvCube) -> GeneratedEnvironmentMapLight {
+    GeneratedEnvironmentMapLight {
+        environment_map: cube.0.clone(),
+        intensity: 1.1 * 1.2 * 2f32.powf(look::EV100),
+        ..default()
+    }
+}
 
 pub struct EnvPlugin;
 
@@ -97,14 +109,15 @@ impl Plugin for EnvPlugin {
         let cube = images.add(cube);
         world.insert_resource(EnvCube(cube.clone()));
         world.insert_resource(EnvStandIn(stand_in));
+        // nothing to capture until a place is built
         world.insert_resource(EnvCapture {
             faces: Vec::new(),
             cube,
             frames: 0,
-            done: false,
+            done: true,
+            after: u32::MAX,
         });
         app.add_plugins(ExtractResourcePlugin::<EnvCapture>::default())
-            .add_systems(PostStartup, spawn_faces)
             .add_systems(Update, end_capture);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(bevy::render::renderer::RenderGraph, copy_faces.after(camera_driver));
@@ -132,23 +145,50 @@ fn world_dir(face: usize, u: f32, v: f32) -> Vec3 {
     Vec3::new(c.x, c.y, -c.z)
 }
 
+/// What a capture needs: its state, the stand-in the face cameras are lit by, the cube, and the cameras that use it.
+#[derive(SystemParam)]
+pub struct Capturing<'w, 's> {
+    capture: ResMut<'w, EnvCapture>,
+    stand_in: Res<'w, EnvStandIn>,
+    cube: Res<'w, EnvCube>,
+    users: Query<'w, 's, Entity, With<UsesHallEnv>>,
+}
+
+impl Capturing<'_, '_> {
+    /// Starts capturing the place just built, seen from `eye` (None: no place, nothing to capture). The face cameras
+    /// are the place's (`PlacePart`), so they go when it is taken down.
+    pub fn restart(&mut self, commands: &mut Commands, images: &mut Assets<Image>, eye: Option<Vec3>) {
+        let capture = &mut *self.capture;
+        capture.frames = 0;
+        capture.after = 0;
+        let Some(at) = eye else {
+            capture.done = true;
+            return;
+        };
+        capture.done = false;
+        for e in &self.users {
+            commands.entity(e).insert(env_light(&self.cube));
+        }
+        spawn_faces(commands, at, &self.stand_in, capture, images);
+    }
+}
+
 fn spawn_faces(
-    mut commands: Commands,
-    eye: Option<Res<EnvEye>>,
-    stand_in: Res<EnvStandIn>,
-    mut capture: ResMut<EnvCapture>,
-    mut images: ResMut<Assets<Image>>,
+    commands: &mut Commands,
+    at: Vec3,
+    stand_in: &EnvStandIn,
+    capture: &mut EnvCapture,
+    images: &mut Assets<Image>,
 ) {
-    let Some(at) = eye.and_then(|e| e.0) else {
-        capture.done = true;
-        return;
-    };
     let high = super::srgb(look::FOG_HIGH);
     for face in 0..6 {
-        let mut img = Image::new_target_texture(FACE, FACE, TextureFormat::Rgba16Float, None);
-        img.texture_descriptor.usage |= TextureUsages::COPY_SRC;
-        let handle = images.add(img);
-        capture.faces.push(handle.clone());
+        // the face pictures are made once and drawn again for each place
+        if capture.faces.len() <= face {
+            let mut img = Image::new_target_texture(FACE, FACE, TextureFormat::Rgba16Float, None);
+            img.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+            capture.faces.push(images.add(img));
+        }
+        let handle = capture.faces[face].clone();
         // a camera looking through the middle of the face, its up and right along the face's v and u
         let fwd = world_dir(face, 0.0, 0.0);
         let up = -(world_dir(face, 0.0, 1.0) - fwd);
@@ -171,7 +211,9 @@ fn spawn_faces(
                 Transform::from_translation(at).looking_to(fwd, up),
                 Hdr,
                 Msaa::Off,
+                // linear light into the cube: no tone mapping, so no debanding either (it would warn)
                 Tonemapping::None,
+                DebandDither::Disabled,
                 super::view_layers(),
                 Exposure {
                     ev100: super::look::EV100,
@@ -185,7 +227,7 @@ fn spawn_faces(
                     ..default()
                 },
             ))
-            .insert((Haze::hall(), FaceCamera));
+            .insert((Haze::hall(), FaceCamera, super::PlacePart));
     }
 }
 
@@ -204,26 +246,29 @@ fn end_capture(
     faces: Query<Entity, With<FaceCamera>>,
     users: Query<Entity, EnvUsers>,
     mut hidden: Query<&mut Visibility, With<HiddenWhileCapturing>>,
-    mut after: Local<u32>,
 ) {
     if !capture.done {
         capture.frames += 1;
         if capture.frames >= CAPTURE_FRAMES {
             capture.done = true;
             for e in &faces {
-                commands.entity(e).despawn();
+                commands.entity(e).try_despawn();
             }
         }
         return;
     }
     // a few frames more, so the last copy is filtered
-    *after += 1;
-    if *after == 1 {
+    if capture.after > 4 {
+        return;
+    }
+    capture.after += 1;
+    let after = capture.after;
+    if after == 1 {
         for mut v in &mut hidden {
             *v = Visibility::Inherited;
         }
     }
-    if *after == 4 {
+    if after == 4 {
         for e in &users {
             commands.entity(e).remove::<GeneratedEnvironmentMapLight>();
         }

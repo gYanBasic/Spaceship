@@ -12,6 +12,7 @@ pub mod skins;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::light::NotShadowCaster;
+use bevy::material::OpaqueRendererMethod;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use sim::voxels::{COLOR, Grid, MAT, SHOULDER};
@@ -322,15 +323,19 @@ fn make_materials(mut commands: Commands, mut materials: ResMut<Assets<StandardM
         reflectance: 0.45,
         ..default()
     });
+    // the lights are always drawn forward: a deferred colour buffer (the places') stops at white, and they must stay
+    // brighter than white to glow
     let glow = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         unlit: true,
+        opaque_render_method: OpaqueRendererMethod::Forward,
         ..default()
     });
     let flick = std::array::from_fn(|_| {
         materials.add(StandardMaterial {
             base_color: Color::WHITE,
             unlit: true,
+            opaque_render_method: OpaqueRendererMethod::Forward,
             ..default()
         })
     });

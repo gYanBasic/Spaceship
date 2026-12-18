@@ -90,14 +90,7 @@ fn spawn_camera(mut commands: Commands, args: Res<ViewerArgs>, env: Res<EnvCube>
         hall::view_layers(),
     ));
     if on("env") {
-        e.insert((
-            GeneratedEnvironmentMapLight {
-                environment_map: env.0.clone(),
-                intensity: 1.1 * 1.2 * 2f32.powf(hall::look::EV100),
-                ..default()
-            },
-            hall::env::UsesHallEnv,
-        ));
+        e.insert((hall::env::env_light(&env), hall::env::UsesHallEnv));
     }
     if on("bloom") {
         // as the JS's bloom: only what is brighter than white (in the JS's terms, so times the lift) glows
