@@ -4,8 +4,12 @@
 // Cutaway: the camera looks in from one corner, high up. Every wall on the camera's side of the player's fighter, and the walls
 // of the player's own room that face the camera, sink to a low stub, so walls never hide the fight. Locked doors are striped
 // slabs that sink into the floor when they open.
+// Power (light, fed the ship's systems each frame): a room that has lost its power goes dark and cool, its wall lamps
+// flicker out, and a machine's own lamps go out when it has no power or is broken (a broken one is darker all over).
+// While the shaft's gravity device works, dust drifts toward its wall; when it fails the dust falls straight down.
 import * as THREE from 'three';
 import { machineGrid, CUBE_SCALE } from './machines.js';
+import { COLOR, MAT } from './voxels.js';
 
 const LOW = 0.45, // height of a cut-down wall
   SILL = 1.0, // glass walls: solid up to here
@@ -24,7 +28,11 @@ const LOW = 0.45, // height of a cut-down wall
     walls: 'ribs',
     wear: 0.2,
     light: '#ffffff',
-  };
+  },
+  WALL_LAMP = '#f3ead0', // the small lamps on the walls: pale and warm, never heat white
+  LAMP_OFF = new THREE.Color('#33393a'),
+  DARK = [0.34, 0.38, 0.5], // a room without power: darker, and cooler (more blue left than red)
+  FLICKER = [1, 0, 1, 1, 0, 0, 1, 0, 0, 1]; // the steps of a light going out or coming on
 export const SHIP_SKY = 0x15191b;
 
 // small fixed dice, so a room looks the same every time
@@ -56,13 +64,36 @@ export class ShipView {
     };
     this.makeFloor(floorMat);
     this.makeWalls();
+    // machines and props; each keeps its first colours and which corners are lamp, so power can dim and light them
+    const lamp = new THREE.Color(COLOR[MAT.LAMP]),
+      lampMax = Math.max(lamp.r, lamp.g, lamp.b);
+    this.parts = [];
     for (const m of [...map.machines.values(), ...map.props]) {
-      const mesh = new THREE.Mesh(partGeometry(machineGrid(m.kind, m.size)), partMat);
+      const geo = partGeometry(machineGrid(m.kind, m.size)),
+        mesh = new THREE.Mesh(geo, partMat);
       mesh.scale.setScalar(CUBE_SCALE);
       mesh.rotation.y = m.yaw;
       mesh.position.set(m.p.x, 0, m.p.z);
       mesh.castShadow = mesh.receiveShadow = true;
       this.group.add(mesh);
+      const col = geo.attributes.color.array,
+        lit = new Uint8Array(col.length / 3);
+      // a lamp corner: the lamp's colour, only lighter or darker (shading scales all three alike)
+      for (let i = 0; i < lit.length; i++) {
+        const r = col[i * 3],
+          g = col[i * 3 + 1],
+          b = col[i * 3 + 2],
+          k = Math.max(r, g, b) / lampMax;
+        lit[i] =
+          k > 0.5 &&
+          Math.abs(r - lamp.r * k) < 0.02 * k &&
+          Math.abs(g - lamp.g * k) < 0.02 * k &&
+          Math.abs(b - lamp.b * k) < 0.02 * k
+            ? 1
+            : 0;
+      }
+      const room = map.byId.get(m.room);
+      this.parts.push({ id: m.id || null, geo, base: col.slice(), lit, room: room ? room.i : -1, key: '' });
     }
   }
   dispose() {
@@ -75,8 +106,10 @@ export class ShipView {
     const pos = [],
       nor = [],
       col = [],
-      idx = [];
-    let n = 0;
+      idx = [],
+      owner = []; // the room each corner belongs to (-1: outside), so a room can be dimmed on its own
+    let n = 0,
+      cur = -1;
     const quad = (x0, z0, x1, z1, y, c) => {
       for (const [x, z] of [
         [x0, z0],
@@ -87,6 +120,7 @@ export class ShipView {
         pos.push(x, y, z);
         nor.push(0, 1, 0);
         col.push(c.r, c.g, c.b);
+        owner.push(cur);
       }
       idx.push(n, n + 1, n + 2, n, n + 2, n + 3);
       n += 4;
@@ -96,6 +130,7 @@ export class ShipView {
     quad(m.gx - 40, m.gz - 40, m.gx + m.nx * m.cell + 40, m.gz + m.nz * m.cell + 40, 0, v);
     const Y = [0.004, 0.007, 0.01, 0.013]; // layers: base, seams, wear, markings
     for (const r of m.rooms) {
+      cur = r.i;
       const s = this.look(r),
         rnd = dice(r.i + 3),
         A = s.tint(s.floor[0]),
@@ -193,6 +228,7 @@ export class ShipView {
     }
     // doorways: the floor of the room on one side, striped across in warning trim
     for (const d of m.doors) {
+      cur = d.rooms[0].i;
       const s = this.look(d.rooms[0]),
         [x0, z0, x1, z1] = d.rect,
         across = d.n.x !== 0; // the stripes run along the opening
@@ -211,6 +247,7 @@ export class ShipView {
     const mesh = new THREE.Mesh(g, mat);
     mesh.receiveShadow = true;
     this.group.add(mesh);
+    this.floor = { geo: g, base: new Float32Array(col), owner: Int16Array.from(owner) };
   }
 
   // ---------------------------------------------------------------- walls, fittings, glass, doors
@@ -220,7 +257,9 @@ export class ShipView {
       boxes = (this.boxes = []),
       panes = (this.panes = []),
       panels = (this.panels = []);
-    const add = (panel, b, color, list = boxes) => list.push({ panel, ...b, color: new THREE.Color(color) });
+    // room: the room whose light the box follows (-1: none); lamp: a wall lamp, which goes out rather than dims
+    const add = (panel, b, color, list = boxes, room = -1, lamp = false) =>
+      list.push({ panel, ...b, color: new THREE.Color(color), room, lamp });
     // a doorway's two rooms, each with the way from that room toward the doorway
     const sided = (p, rooms, n) =>
       rooms.map(r => ({ room: r, nx: n.x * (r === rooms[0] ? 1 : -1), nz: n.z * (r === rooms[0] ? 1 : -1) }));
@@ -229,8 +268,15 @@ export class ShipView {
       panels.push(p);
       const main = w.sides.find(s => !s.room.glass) || w.sides[0],
         s = this.look(main && main.room),
-        k = Math.round(w.x0 * 2 + w.z0 * 3) % 2 ? 0 : 1;
-      add(p, { x0: w.x0, x1: w.x1, z0: w.z0, z1: w.z1, y0: 0, y1: p.glass ? SILL : Infinity }, s.tint(s.wall[k]));
+        k = Math.round(w.x0 * 2 + w.z0 * 3) % 2 ? 0 : 1,
+        own = main ? main.room.i : -1;
+      add(
+        p,
+        { x0: w.x0, x1: w.x1, z0: w.z0, z1: w.z1, y0: 0, y1: p.glass ? SILL : Infinity },
+        s.tint(s.wall[k]),
+        boxes,
+        own,
+      );
       if (p.glass) {
         // see-through above the sill, with dark posts at each panel end
         const thin = (w.x1 - w.x0 < w.z1 - w.z0 ? 'x' : 'z') === 'x';
@@ -241,6 +287,7 @@ export class ShipView {
             : { x0: w.x0, x1: w.x1, z0: w.z0 + 0.42, z1: w.z1 - 0.42, y0: SILL, y1: Infinity },
           0xffffff,
           panes,
+          own,
         );
         add(
           p,
@@ -248,12 +295,14 @@ export class ShipView {
             ? { x0: w.x0, x1: w.x1, z0: w.z0, z1: w.z0 + 0.12, y0: SILL, y1: Infinity }
             : { x0: w.x0, x1: w.x0 + 0.12, z0: w.z0, z1: w.z1, y0: SILL, y1: Infinity },
           s.tint(s.low),
+          boxes,
+          own,
         );
         continue;
       }
       for (const side of w.sides) {
         if (Math.abs(side.nx) < 0.9 && Math.abs(side.nz) < 0.9) continue; // corners get no fittings
-        this.fit(p, side, this.look(side.room), add);
+        this.fit(p, side, this.look(side.room), (pp, b, c, lamp) => add(pp, b, c, boxes, side.room.i, lamp));
       }
     }
     // doors: frame posts in the trim colour, and for a locked door a striped slab
@@ -261,7 +310,8 @@ export class ShipView {
       const [x0, z0, x1, z1] = d.rect,
         alongX = d.n.z !== 0,
         sides = sided(null, d.rooms, d.n),
-        s = this.look(d.rooms[0]);
+        s = this.look(d.rooms[0]),
+        own = d.rooms[0].i;
       for (const end of [0, 1]) {
         const e = alongX ? (end ? x1 : x0) : end ? z1 : z0,
           b = alongX
@@ -269,9 +319,9 @@ export class ShipView {
             : { z0: end ? e : e - 0.3, z1: end ? e + 0.3 : e, x0: x0 - 0.12, x1: x1 + 0.12 },
           post = { ...b, h: Math.min(4.2, d.box.y1), cur: 4.2, sides };
         panels.push(post);
-        add(post, { ...b, y0: 0, y1: Infinity }, s.tint(s.low));
-        add(post, { ...b, y0: 0, y1: 0.5 }, s.tint(s.trim)); // a warning kick plate at the foot
-        add(post, { ...b, y0: 3.9, y1: Infinity }, s.tint(s.trim));
+        add(post, { ...b, y0: 0, y1: Infinity }, s.tint(s.low), boxes, own);
+        add(post, { ...b, y0: 0, y1: 0.5 }, s.tint(s.trim), boxes, own); // a warning kick plate at the foot
+        add(post, { ...b, y0: 3.9, y1: Infinity }, s.tint(s.trim), boxes, own);
       }
       if (!d.lock) continue;
       const slab = { x0, x1, z0, z1, h: DOOR_H, cur: DOOR_H, sides, door: d.id };
@@ -304,6 +354,7 @@ export class ShipView {
     this.walls.castShadow = this.walls.receiveShadow = true;
     this.walls.frustumCulled = false;
     boxes.forEach((b, i) => this.walls.setColorAt(i, b.color));
+    this.lamp = new THREE.Color(WALL_LAMP);
     this.glass = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), this.glassMat, Math.max(1, panes.length));
     this.glass.frustumCulled = false;
     this.glass.renderOrder = 3;
@@ -350,6 +401,9 @@ export class ShipView {
       add(p, box(0.24, 0, top, a0, a0 + 0.3), T(s.low));
       add(p, box(0.04, 0, 0.55), T(s.low));
     }
+    // a small lamp high on every other panel; it goes out when the room loses power
+    const mid = (a0 + a1) / 2;
+    if (a1 - a0 > 1.2 && Math.round(mid) % 2 === 0) add(p, box(0.1, 2.75, 2.95, mid - 0.3, mid + 0.3), WALL_LAMP, true);
   }
   // set every box's matrix from its panel's current height
   placeBoxes() {
@@ -401,5 +455,156 @@ export class ShipView {
       }
     }
     if (moved) this.placeBoxes();
+  }
+
+  // Each frame, with the ship's systems (sim.systems, or the mirror's): room lights, machine lamps, the shaft's dust.
+  // Nothing changes without systems, so the rooms look as built.
+  light(sys, dt) {
+    if (!sys) return;
+    const rooms = this.map.rooms,
+      power = new Map(sys.rooms().map(r => [r.id, r])),
+      nodes = new Map(sys.nodes().map(n => [n.id, n]));
+    if (!this.lv) this.lv = rooms.map(() => ({ shown: 1, goal: 1, flick: 0 }));
+    let dim = false;
+    rooms.forEach((r, i) => {
+      const s = power.get(r.partOf || r.id),
+        L = this.lv[i],
+        // the same gap as the systems use, so a light does not flicker on the edge
+        goal = !s ? 1 : L.goal ? (s.power >= 0.5 ? 1 : 0) : s.power >= 0.95 ? 1 : 0;
+      if (goal !== L.goal) {
+        L.goal = goal;
+        L.flick = FLICKER.length * 0.06;
+      }
+      let want = goal;
+      if (L.flick > 0) {
+        L.flick = Math.max(0, L.flick - dt);
+        const step = FLICKER[FLICKER.length - 1 - Math.floor(L.flick / 0.06)] ?? 1;
+        want = step ? 1 - goal : goal;
+        if (L.flick === 0) want = goal;
+      }
+      let next = L.shown + (want - L.shown) * Math.min(1, dt * 20);
+      if (Math.abs(next - want) < 0.002) next = want;
+      if (next !== L.shown) {
+        L.shown = next;
+        dim = true;
+      }
+    });
+    const tint = i => {
+      const k = i < 0 ? 1 : this.lv[i].shown;
+      return [DARK[0] + (1 - DARK[0]) * k, DARK[1] + (1 - DARK[1]) * k, DARK[2] + (1 - DARK[2]) * k];
+    };
+    if (dim) {
+      // floors
+      const f = this.floor,
+        col = f.geo.attributes.color.array;
+      for (let v = 0; v < f.owner.length; v++) {
+        const t = tint(f.owner[v]);
+        col[v * 3] = f.base[v * 3] * t[0];
+        col[v * 3 + 1] = f.base[v * 3 + 1] * t[1];
+        col[v * 3 + 2] = f.base[v * 3 + 2] * t[2];
+      }
+      f.geo.attributes.color.needsUpdate = true;
+      // walls: dimmed, and the lamps on or out
+      const c = new THREE.Color();
+      this.boxes.forEach((b, i) => {
+        if (b.lamp) c.copy(b.room < 0 || this.lv[b.room].shown > 0.5 ? b.color : LAMP_OFF);
+        else {
+          const t = tint(b.room);
+          c.setRGB(b.color.r * t[0], b.color.g * t[1], b.color.b * t[2]);
+        }
+        this.walls.setColorAt(i, c);
+      });
+      this.walls.instanceColor.needsUpdate = true;
+    }
+    // machines: lamps on while it has power and is whole; a broken one darker all over; all dimmed with their room
+    for (const p of this.parts) {
+      const n = p.id && nodes.get(p.id),
+        broken = !!(n && n.broken),
+        on = !n
+          ? true
+          : !broken &&
+            (n.power !== undefined ? n.power >= 0.5 : n.through !== undefined ? n.through > 0.01 : n.working > 0.05),
+        shown = p.room < 0 ? 1 : this.lv[p.room].shown,
+        key = `${broken}|${on}|${shown.toFixed(3)}`;
+      if (key === p.key) continue;
+      p.key = key;
+      const t = tint(p.room),
+        k = broken ? 0.45 : 1,
+        col = p.geo.attributes.color.array;
+      for (let v = 0; v < p.lit.length; v++) {
+        const lamp = p.lit[v],
+          a = v * 3;
+        if (lamp && on) {
+          col[a] = p.base[a];
+          col[a + 1] = p.base[a + 1];
+          col[a + 2] = p.base[a + 2];
+        } else if (lamp) {
+          // out: the glass stays, nearly black
+          col[a] = p.base[a] * 0.16;
+          col[a + 1] = p.base[a + 1] * 0.17;
+          col[a + 2] = p.base[a + 2] * 0.19;
+        } else {
+          col[a] = p.base[a] * t[0] * k;
+          col[a + 1] = p.base[a + 1] * t[1] * k;
+          col[a + 2] = p.base[a + 2] * t[2] * k;
+        }
+      }
+      p.geo.attributes.color.needsUpdate = true;
+    }
+    this.dust(sys, nodes, dt);
+  }
+
+  // Dust in a room with a gravity device: it drifts along the room's gravity, sideways toward the wall while the device
+  // works, straight down once it fails. Small pale streaks, pointing the way they move.
+  dust(sys, nodes, dt) {
+    if (!this.motes) {
+      this.motes = [];
+      for (const n of nodes.values()) {
+        if (n.kind !== 'gravity') continue;
+        const r = this.map.rooms.find(q => !q.partOf && q.id === n.room);
+        if (!r) continue;
+        const rnd = dice(r.i + 11),
+          list = [];
+        for (let k = 0; k < 60; k++)
+          list.push(new THREE.Vector3(r.x0 + rnd() * (r.x1 - r.x0), 0.2 + rnd() * 3.3, r.z0 + rnd() * (r.z1 - r.z0)));
+        const mesh = new THREE.InstancedMesh(
+          new THREE.BoxGeometry(1, 1, 1),
+          new THREE.MeshBasicMaterial({ color: 0xb4bcbe, transparent: true, opacity: 0.75 }),
+          list.length,
+        );
+        mesh.frustumCulled = false;
+        this.group.add(mesh);
+        this.motes.push({ room: r, sys: n.room, list, mesh, rnd });
+      }
+    }
+    const M = new THREE.Matrix4(),
+      Q = new THREE.Quaternion(),
+      S = new THREE.Vector3(),
+      Z = new THREE.Vector3(0, 0, 1),
+      V = new THREE.Vector3();
+    for (const d of this.motes) {
+      const g = sys.room(d.sys).gravity,
+        r = d.room,
+        rnd = d.rnd;
+      V.set(g[0], g[1], g[2]).multiplyScalar(1.5);
+      const sp = V.length(),
+        dir = sp > 0.05 ? V.clone().divideScalar(sp) : new THREE.Vector3(0, -1, 0);
+      Q.setFromUnitVectors(Z, dir);
+      S.set(0.04, 0.04, 0.08 + sp * 0.09);
+      d.list.forEach((p, i) => {
+        p.addScaledVector(V, dt * (0.7 + (i % 5) * 0.12));
+        // out of the room: back in on the far side, anywhere along it
+        if (p.x > r.x1 - 0.1) p.set(r.x0 + 0.1, 0.2 + rnd() * 3.3, r.z0 + rnd() * (r.z1 - r.z0));
+        if (p.x < r.x0 + 0.05) p.x = r.x1 - 0.15;
+        if (p.z > r.z1) p.z = r.z0;
+        if (p.z < r.z0) p.z = r.z1;
+        if (p.y < 0.05) p.set(r.x0 + rnd() * (r.x1 - r.x0), 3.2 + rnd() * 0.4, r.z0 + rnd() * (r.z1 - r.z0));
+        if (p.y > 3.6) p.y = 0.2;
+        d.mesh.setMatrixAt(i, M.compose(p, Q, S));
+      });
+      d.mesh.instanceMatrix.needsUpdate = true;
+      // dust shows less in a dark room
+      d.mesh.material.opacity = 0.3 + 0.45 * this.lv[r.i].shown;
+    }
   }
 }

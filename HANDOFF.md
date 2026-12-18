@@ -7,7 +7,7 @@ State as of 18 December 2026. Read this, then `README.md`. The code is about 1,6
 A standalone browser demo in `E:\VoxelClash`. It asks: what if a Path of Exile 2 style fight had bodies and weapons that really collide? One player-controlled robot fights one giant and a pack of small zombie robots in an arena.
 
 - It is **separate from `E:\RPG`**. Do not edit the RPG repo for it. That repo's AGENTS.md art and process rules do not apply here.
-- **There is no version control.** The user has been asked about `git init` and has not answered. `backup/2026-12-17-before-weapons/` holds the version before the weapons were added, `backup/2026-12-18-before-small-robots/` the one before the robots, thrust and colour change.
+- **Git:** branch `main`, remote https://github.com/gYanBasic/Spaceship.git. Commit only as gYanBasic <8878604+gYanBasic@users.noreply.github.com>; never use the name CopyyyCattt for anything. Older copies: `backup/2026-12-17-before-weapons/`, `backup/2026-12-18-before-small-robots/`.
 - The last build was opened for the user. They have not yet commented on the newest changes (listed under "Latest changes").
 
 ## What the user has asked for
@@ -46,7 +46,7 @@ Treat these as standing decisions.
 
 ## Controls
 
-WASD move, mouse aim, 1/2/3/4 or X weapon, left click attack (hold to repeat), right click block (not the gun), Q thrust (sword) or leap slam (mallet), E loaded move (bash, crushing blow, beam) or, with mines, set them all off, F stroke direction (auto, sideways, downward), Space dodge, Shift slow motion, T new monster, R reset, P pause, Tab tuning panel, wheel zoom.
+WASD move, mouse aim, 1/2/3/4 or X weapon, left click attack (hold to repeat), right click block (not the gun), Q thrust (sword) or leap slam (mallet), E loaded move (bash, crushing blow, beam) or, with mines, set them all off, F stroke direction (auto, sideways, downward), O ship systems overlay (in the ship), Space dodge, Shift slow motion, T new monster, R reset, P pause, Tab tuning panel, wheel zoom.
 
 ## Where things are
 
@@ -69,9 +69,12 @@ WASD move, mouse aim, 1/2/3/4 or X weapon, left click attack (hold to repeat), r
 | `data/rooms.json` | The ship as plain data: area styles, rooms (rect, height, style, spawn spots, `part_of`, `glass`), doors (rooms, spot, width, optional `lock`), machines (id, kind, room, spot, size, facing), props (crate stacks), guard posts. Units and conventions are in its `about` field |
 | `src/map.js` | `ShipMap`: walls from a grid (any cell within `wall` m of floor that is not floor or doorway), merged into boxes; `roomAt`, `doorAt`, `route` (doors, Dijkstra, farthest clear waypoint; doors too narrow or locked are skipped unless keys open them), `clear`, `ray`, `free`, `setLocked`. One per game: shut doors are game state |
 | `src/machines.js` | Cube shapes of each machine and prop kind (`machineGrid`), coarser cubes than a robot's (`CUBE` 0.18 m) |
+| `data/systems.json`, `src/systems.js` | The ship's systems as a graph (pure logic): nodes (reactor, pump, breaker, shields, locks, doors, fabricator, chargers, gravity device...) and links (power, coolant, scrap, gravity, shield). `step`, `damage` (shield soaks, armour stops or blunts; `lastHit`), `repair`, `patch`, `set`, `deliver`, `take`, `snapshot`/`load`, `events`. How it works is in the data's notes |
+| `src/ship.js` | The systems inside the fight (ship only): `makeShip`, `stepShip` (steps the graph, events as `sys`, hauler runs, robots out of the fabricator, doors that open when their lock node stops working or the door is broken), `hitMachine`, `strikeMachines` (sword/mallet, one hit per strike), `beamMachine` (summed over 0.25 s), `blastMachines` (mines) |
+| `src/overlay.js` | Drawing the systems: flows as conduits with pulses (O), machine status sprites, sparks, shield lattices, door health. Reads `sim.systems`; never steps it |
 | `src/shipview.js` | Drawing the ship: floors by style (plates, tiles, grates, rough; wear stains; markings), walls as one instanced mesh of boxes with fittings by style (pipes, panels, trays, ribs), glass, door frames, striped locked doors, machines; the cutaway |
 
-The ship (`map: 'ship'`; the default `'arena'` is the old open disc, unchanged): `sim.map` is the `ShipMap` (null in the arena), `sim.machines` maps machine id to `{ id, kind, room, p, size, yaw, box, col }` (unbreakable placeholders for now), `sim.roomAt(x, z)`, `sim.route(from, to, r | { r, keys })` gives the next point to walk to, `sim.lock(id)` / `sim.unlock(id)` shut and open a locked door (body added or removed, event `door`). Walls, machines, props and shut doors are fixed boxes in the ground group (`sim.statics` holds their collider handles, which fighter contacts ignore). The giant (`GIANT_R` 1.6 m in `src/monster.js`) and the robots (`MOB_R` 0.45 in `src/zombies.js`) walk by `map.route` when the fighter is not in clear line; the giant does not attack through walls. Robots tagged `z.keys = [...]` are routed through those locked doors (the door does not yet open for them). Guards (`z.guard` = machine id) stand at the map's guard posts, wake only when a fighter comes near, and are not replaced; they spawn only when `mobs` > 0.
+The ship (`map: 'ship'`; the default `'arena'` is the old open disc, unchanged): `sim.map` is the `ShipMap` (null in the arena), `sim.machines` maps machine id to `{ id, kind, room, p, size, yaw, box, col }`, `sim.systems` is the `Systems` graph (null in the arena; on the page in a shared game, the mirror's copy is only loaded from the host's snapshot), `sim.roomAt(x, z)`, `sim.route(from, to, r | { r, keys })` gives the next point to walk to, `sim.lock(id)` / `sim.unlock(id)` shut and open a locked door (body added or removed, event `door`). Walls, machines, props and shut doors are fixed boxes in the ground group (`sim.statics` holds their collider handles, which fighter contacts ignore). The giant (`GIANT_R` 1.6 m in `src/monster.js`) and the robots (`MOB_R` 0.45 in `src/zombies.js`) walk by `map.route` when the fighter is not in clear line; the giant does not attack through walls. Robots tagged `z.keys = [...]` are routed through those locked doors (the door does not yet open for them). Guards (`z.guard` = machine id) stand at the map's guard posts, wake only when a fighter comes near, and are not replaced; they spawn only when `mobs` > 0.
 
 Several fighters: `sim.crew` holds `{ i, F, S }` for each. Fighter code works on `this.F` and `this.S`, so the simulation binds each one in turn (`sim.bind(c)`) and ends each step bound to `sim.crew[sim.me]`. The giant and the robots hunt the nearest standing fighter (`foeOf`). Events, bolts, mines and blasts carry `who` or `by`: which fighter they belong to.
 
@@ -169,7 +172,8 @@ node tools/out/trial.mjs slam tail '{"force":0.2}'
 
 ## Latest changes
 
-- Newest (18 December 2026): **rooms** (Alpha 0.1, step 2, first half). `map: 'ship'` loads `data/rooms.json`: fabrication bay (players start here), reactor room with a glass-walled reactor core and a locked coolant and power chamber (pump, breaker), the shaft with a locked gravity cage, the cargo hold (robots, crates, scrap). Unbreakable walls; the giant and robots route through doors; bolts, beam and mines stop at walls (mines stick to them) and walls shelter things from a blast; a cutaway lowers walls between the camera and the fighter; each area has its own style (engineering, production, maintenance, storage) kept as data. The page and the shared game use the ship; the arena stays the default for checks and is byte-for-byte unchanged (`same`).
+- Newest (18 December 2026): **the ship's systems in play** (Alpha 0.1, step 2, second half). Weapons hit machines and locked doors through shields and armour (`machine` events, text lines); no access cards: the reactor chamber door is held by `lock_chamber` (on the breaker's power, under the reactor shield), the gravity cage door by the breaker, and both doors can be forced; robots in the ship come out of the fabricator, which haulers feed from the scrap pile while the hold's charger has power; the systems snapshot reaches the second player; O shows the flow overlay with a legend; rooms go dark when shed, machines show health and shields. Checks: `systems`, `rooms` (doors, weapons on machines, fabricator, mirror), `film-overlay`.
+- Before that, the same day: **rooms** (Alpha 0.1, step 2, first half). `map: 'ship'` loads `data/rooms.json`: fabrication bay (players start here), reactor room with a glass-walled reactor core and a locked coolant and power chamber (pump, breaker), the shaft with a locked gravity cage, the cargo hold (robots, crates, scrap). Unbreakable walls; the giant and robots route through doors; bolts, beam and mines stop at walls (mines stick to them) and walls shelter things from a blast; a cutaway lowers walls between the camera and the fighter; each area has its own style (engineering, production, maintenance, storage) kept as data. The page and the shared game use the ship; the arena stays the default for checks and is byte-for-byte unchanged (`same`).
 - Newest (18 December 2026): **two players** (Alpha 0.1, step 1). The simulation holds a crew of fighters. `tools/host.mjs` runs the fight in Node and serves the page; each player's page sends input and draws what the host sends. Pieces of a robot that lose cubes to a laser or mine are now redrawn (they kept their old cubes before). Git set up here (local only, no remote).
 - Before that, the same day: sticky mines, the fourth weapon (`src/mines.js`, key 4). Robot debris now flies off rust coloured, not violet.
 - Before that, the same day: small zombie robots (`src/zombies.js`); Q is now thrust for the sword and leap slam only for the mallet; the gun has no block and no Q; fire, plasma and laser are red with a white core; arms follow smoothly (elbow memory in `knee`, `follow` in `src/math.js`, a fixed wrist lead in over strokes), so the overhead mallet no longer twists the hands. The thrust lines up on the nearest body ahead (`lineUp`), so it no longer passes between the giant's legs.
@@ -183,7 +187,9 @@ Before that:
 
 ## Known limits
 
-- Ship: machines are unbreakable placeholders; the systems graph is not linked yet. Locks are stored (`card`, `power`) but only `sim.lock` / `sim.unlock` change them; nothing in play opens them yet, and a keyed robot is routed through a shut door without it opening.
+- Ship: the ship does not respond to damage yet (no repair robots, stopgaps or escalating defenders; `patch` exists but nothing calls it in play). The giant does not hit machines. Forcing the chamber door alone takes about 37 mallet slams, on purpose; tune in data/systems.json.
+- Ship: a keyed robot is routed through a shut door without it opening.
+- Overlay: nine parallel power lines from the breaker make a busy bundle; overlay lines draw over bodies (no depth test).
 - Ship: everything is on one floor level (y = 0); the shaft is only drawn tall. Start spots all face north (other facings are stored but not used).
 - Ship: the giant's arms and wings do not collide with walls (they never collided with the floor either), so a claw can reach a little way into a wall. Its tail does collide.
 - Ship: the giant waits short of doors narrower than 4.2 m (the shaft doors are 3 m), so it stays in the reactor room and the bay. It could still squeeze through one if pushed.
@@ -210,8 +216,8 @@ Before that:
 ## Open with the user
 
 - Feedback on the robots, thrust, colours and the mallet hand fix (opened for them on 18 December 2026), and on the sticky mines.
-- Git: local repository only. Do not create a remote (GitHub or other) without a yes.
-- The game is heading toward a ship ARPG; the design is in the Claude Docs doc "VoxelClash game design" (https://claude.ai/artifact/SGLx1JW2T23S9CU1BsC7Tr). Alpha 0.1 build order is there; step 1 (two players) is done, step 2 is rooms (done) and the systems graph.
+- A mature look for the fighter (drawing only, key L) is on branch `worktree-agent-adaef57f42c4d7aec` (commit a646d68), not merged; the user is examining it.
+- The game is heading toward a ship ARPG; the design is in the Claude Docs doc "VoxelClash game design" (https://claude.ai/artifact/SGLx1JW2T23S9CU1BsC7Tr). Alpha 0.1 build order is there; step 1 (two players) is done, step 2 (rooms, systems graph, overlay) is done.
 
 ## Ideas mentioned, not requested
 

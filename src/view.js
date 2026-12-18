@@ -4,6 +4,7 @@ import { V, COLOR, MAT } from './voxels.js';
 import { Weapon, Shield, Flares } from './plasma.js';
 import { Arms } from './armsview.js';
 import { ShipView, SHIP_SKY } from './shipview.js';
+import { Overlay } from './overlay.js';
 
 const C = { ground: 0x6f8c8a, disc: 0x86a29d, ring: 0x5d7876, far: 0x6f8c8a, sun: 0xfff1d8, sky: 0xa9c0cf };
 const HOT = [
@@ -149,6 +150,8 @@ export class View {
     this.fx = new Flares(this.scene);
     this.makeBits();
     this.makeMarks();
+    this.overlay = new Overlay(this.scene, this.cam); // the ship's flows and machine markers (src/overlay.js)
+    this.flows = false; // O shows every flow; markers on machines in trouble show anyway
     this.resize();
   }
 
@@ -727,6 +730,8 @@ export class View {
       this.focus.z + Math.cos(this.turn) * Math.cos(pitch) * d + (Math.random() - 0.5) * j,
     );
     this.cam.lookAt(this.focus.x, this.focus.y, this.focus.z);
+    if (this.ship) this.ship.light(sim.systems, real);
+    this.overlay.draw(sim, real, this.flows);
     if (this.ship) this.ship.update(F.pos, this.turn, real);
     this.sun.position.set(this.focus.x - 17, 26, this.focus.z + 7);
     this.sun.target.position.copy(this.focus);

@@ -4,6 +4,7 @@ import { View } from './view.js';
 import { Sound } from './sound.js';
 import { Driver, HIP, Q } from './drive.js';
 import { Mirror } from './net.js';
+import { FLOWS, SHIELD_COLOR } from './overlay.js';
 
 // Served by the host (tools/host.mjs), the page joins a shared game: the host runs the fight and this page only shows it.
 const NET = !!window.VC_NET;
@@ -177,6 +178,23 @@ async function start() {
     respawn();
     e.currentTarget.blur();
   };
+  // O: the ship's flows (power, coolant, scrap, gravity, shields, what holds each door shut), with a legend
+  $('#flows').innerHTML =
+    '<p>Ship systems</p><ul>' +
+    Object.values(FLOWS)
+      .map(f => `<li><i style="background:${f.color}"></i>${f.name}<small>${f.look}</small></li>`)
+      .join('') +
+    `<li><i style="background:${SHIELD_COLOR};height:12px;opacity:.6"></i>Machine shield<small>hex lattice; gaps as it drains</small></li></ul>`;
+  const flows = (on = !view.flows) => {
+    view.flows = on;
+    $('#flows').classList.toggle('on', on);
+    $('#systems').setAttribute('aria-pressed', on);
+    if (on && !sim.map) say('Systems show in the ship only');
+  };
+  $('#systems').onclick = e => {
+    flows();
+    e.currentTarget.blur();
+  };
   const sync = () => {
     for (const k in rows) rows[k](sim.cfg[k]);
   };
@@ -249,6 +267,7 @@ async function start() {
     if (e.code === 'KeyR') reset();
     if (e.code === 'KeyT') respawn();
     if (e.code === 'KeyP' && !NET) paused = !paused;
+    if (e.code === 'KeyO') flows();
     if (e.code === 'Tab') {
       e.preventDefault();
       $('#tune').click();

@@ -32,6 +32,9 @@
   #sliders output { font-variant-numeric: tabular-nums; }
   #sliders input { grid-column: 1 / 3; width: 100%; accent-color: var(--ink); height: 18px; }
   #defaults { padding: 4px 0; text-decoration: underline; background: none; }
+  #flows { right: 24px; top: 130px; background: var(--ink); color: var(--bone); padding: 10px 14px; display: none; pointer-events: none; }
+  #flows.on { display: block; } #flows p { margin-bottom: 6px; } #flows li { list-style: none; display: grid; grid-template-columns: 26px auto; gap: 8px; align-items: center; }
+  #flows i { display: block; height: 5px; } #flows small { opacity: .7; font-weight: 400; grid-column: 2; margin-top: -3px; }
   @media (max-width: 1600px) { #tools { bottom: 70px; } #panel { bottom: 118px; } }
   @media (max-width: 1000px) { #story { font-size: 18px; top: 100px; } #tools { bottom: 118px; } #panel { bottom: 166px; } #foe { top: 56px; } }
 </style>
@@ -44,7 +47,8 @@
 <div id="skills" class="ui row"></div>
 <div id="foe" class="ui"><p>Monster answers with</p><div id="foes" class="row"></div></div>
 <div id="panel" class="ui"><div id="sliders"></div><button id="defaults">Back to defaults</button></div>
-<div id="tools" class="ui row"><button id="slow" aria-pressed="true">Slow the clash</button><button id="tune"><kbd>Tab</kbd>Tune</button><button id="respawn"><kbd>T</kbd>New monster</button><button id="reset"><kbd>R</kbd>Reset</button></div>
+<div id="flows" class="ui" aria-live="polite"></div>
+<div id="tools" class="ui row"><button id="systems" aria-pressed="false"><kbd>O</kbd>Systems</button><button id="slow" aria-pressed="true">Slow the clash</button><button id="tune"><kbd>Tab</kbd>Tune</button><button id="respawn"><kbd>T</kbd>New monster</button><button id="reset"><kbd>R</kbd>Reset</button></div>
 <script>/*BUNDLE*/</script>
 </body>
 </html>
