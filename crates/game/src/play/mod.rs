@@ -102,11 +102,12 @@ impl Plugin for PlayPlugin {
 /// The fixed steps owed since the last frame (at most 8 a frame, so a stall does not snowball), each with every
 /// player's held input applied first, as main.js `frame` does.
 fn step(time: Res<Time>, mut game: ResMut<Game>) {
+    // cleared every frame, paused or not, so no reader sees the same events twice
+    game.events.clear();
     if game.paused {
         return;
     }
     let g = &mut *game;
-    g.events.clear();
     g.owed = (g.owed + time.delta_secs_f64() * g.speed).min(sim::core::DT * 8.0);
     while g.owed >= sim::core::DT {
         g.owed -= sim::core::DT;

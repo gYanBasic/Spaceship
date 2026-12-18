@@ -493,11 +493,7 @@ fn tell(time: Res<Time<Real>>, game: Res<Game>, mut story: ResMut<Story>) {
     let me = game.me;
     let arm = arm_of(&game);
     let held = game.sim.crew.get(me).map_or(0.0, |c| c.f.held);
-    let lines: Vec<String> = game
-        .events
-        .iter()
-        .filter_map(|e| line_for(e, me, arm, held))
-        .collect();
+    let lines: Vec<String> = game.events.iter().filter_map(|e| line_for(e, me, arm, held)).collect();
     let t = game.sim.time;
     for l in lines {
         story.say(&l, t);
