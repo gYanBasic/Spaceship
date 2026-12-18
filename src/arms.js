@@ -15,7 +15,7 @@ export const ARMS = {
     ends: [-0.52, 0.98],
     draw: 1,
     gather: 1,
-    skills: ['attack', 'block', 'thrust', 'bash', 'dodge'],
+    skills: ['attack', 'block', 'thrust', 'bash', 'dodge', 'jump'],
   },
   mallet: {
     hands: 2,
@@ -26,7 +26,7 @@ export const ARMS = {
     head: 0.72,
     draw: 1.35,
     gather: 1.6,
-    skills: ['attack', 'block', 'slam', 'bash', 'dodge'],
+    skills: ['attack', 'block', 'slam', 'bash', 'dodge', 'jump'],
   },
   gun: {
     hands: 2,
@@ -38,7 +38,7 @@ export const ARMS = {
     draw: 1,
     gather: 1,
     hip: true,
-    skills: ['attack', 'bash', 'dodge'],
+    skills: ['attack', 'bash', 'dodge', 'jump'],
   },
   // mines: a short launcher held at the hip like the gun. Left click lobs a sticky mine, E sets them all off (src/mines.js).
   mines: {
@@ -51,7 +51,7 @@ export const ARMS = {
     draw: 1,
     gather: 1,
     hip: true,
-    skills: ['attack', 'bash', 'dodge'],
+    skills: ['attack', 'bash', 'dodge', 'jump'],
   },
 };
 export const HARM = {

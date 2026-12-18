@@ -33,6 +33,7 @@ function command(i, o) {
   if (o.k === 'equip' && ['sword', 'mallet', 'gun', 'mines'].includes(o.v)) as(i, () => sim.equip(o.v));
   if (o.k === 'stroke' && ['auto', 'across', 'down'].includes(o.v)) sim.crew[i].F.stroke = o.v;
   if (o.k === 'respawn') sim.respawnMonster();
+  if (o.k === 'gravity' && Number.isFinite(+o.v)) sim.setGravity(Math.max(0, Math.min(1.5, +o.v)));
   if (o.k === 'foe') sim.cfg.foe = String(o.v);
   if (o.k === 'reset') {
     // everyone keeps their weapon and their way of swinging

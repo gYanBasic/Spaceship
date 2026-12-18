@@ -32,7 +32,7 @@ export const MinesMixin = {
       flat = Math.hypot(to.x - p.x, to.z - p.z),
       t = clamp(flat / 13, 0.28, 0.9),
       v = to.clone().sub(p).divideScalar(t);
-    v.y += 0.5 * G * t;
+    v.y += 0.5 * G * this.gNow * t;
     if (v.length() > 24) v.setLength(24);
     const live = this.mines.filter(m => !m.gone && m.by === this.who);
     if (live.length >= MINE.most) {
@@ -82,7 +82,7 @@ export const MinesMixin = {
       }
       if (!m.part && !m.ground) {
         // in flight: falls, and sticks to the first cube in its way
-        m.v.y -= G * DT;
+        m.v.y -= G * this.gNow * DT;
         const step = m.v.length() * DT,
           dir = m.v.clone().normalize(),
           h = this.cast(m.p, dir, step + 0.06),

@@ -416,7 +416,11 @@ export const MonsterMixin = {
         Math.sin(this.time * 1.5) * 0.012 * K;
     m.lean += (lean - m.lean) * 0.09;
     if (m.soft > 0.02) {
-      const fy = clamp(9.81 * Math.min(1, m.soft * 2.2) + (100 * (h - m.pos.y) - 14 * v.y) * k, 0, 9.81 + 24 * k),
+      const fy = clamp(
+          9.81 * this.gNow * Math.min(1, m.soft * 2.2) + (100 * (h - m.pos.y) - 14 * v.y) * k,
+          0,
+          9.81 * this.gNow + 24 * k,
+        ),
         grip = Math.max(0.12, 1 - m.daze * 0.9) / m.give ** 2; // reeling feet do not grip
       m.root.applyImpulse(
         limit(

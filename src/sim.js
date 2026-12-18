@@ -28,6 +28,7 @@ export const DEFAULTS = {
   mobs: 0, // how many small robots to keep in the arena (the page starts with 6)
   foe: 'any', // any | tail | claw | wing | leg | swat | none
   players: 1, // fighters in the arena; each is driven by its own player
+  gravity: 1, // gravity as a multiple of normal (in the ship the engine throttle sets it instead)
   map: 'arena', // arena: the open disc of the first demo | ship: the rooms, doors and machines in data/rooms.json
 };
 export const ready = () => RAPIER.init();
@@ -47,6 +48,8 @@ export class Sim {
     w.timestep = DT;
     w.numSolverIterations = 8;
     this.time = 0;
+    this.lid = null;
+    this.gNow = 1; // the gravity in force, as a multiple of normal: see pull()
     this.parts = new Set();
     this.byCol = new Map();
     this.events.length = 0;
@@ -120,14 +123,27 @@ export class Sim {
     for (const m of this.map.machines.values()) this.machines.set(m.id, { ...m, col: this.box(m.box) });
     for (const m of this.map.props) this.box(m.box);
     for (const d of this.map.doors) if (d.locked) this.doorCols.set(d.id, this.box(d.box));
+    // ceilings: never drawn (the camera looks in from above), but in weak gravity a jump or a loose piece meets them.
+    // The giant passes through them: it is taller than some rooms, and its walking was made without roofs.
+    const roof = 0xffff & ~(GROUP.monster | GROUP.limb);
+    for (const r of this.map.rooms)
+      this.box({ x0: r.x0, x1: r.x1, z0: r.z0, z1: r.z1, y0: r.height, y1: r.height + 1 }, roof);
+    for (const d of this.map.doors) {
+      const [a, b] = d.rooms,
+        lo = Math.min(a.height, b.height);
+      this.box(
+        { x0: d.rect[0], z0: d.rect[1], x1: d.rect[2], z1: d.rect[3], y0: lo, y1: Math.max(a.height, b.height) + 1 },
+        roof,
+      );
+    }
   }
   // one fixed box in the ground group: { x0, x1, y0, y1, z0, z1 }
-  box(b) {
+  box(b, hits = 0xffff) {
     const c = this.world.createCollider(
       RAPIER.ColliderDesc.cuboid((b.x1 - b.x0) / 2, (b.y1 - b.y0) / 2, (b.z1 - b.z0) / 2)
         .setTranslation((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2)
         .setFriction(0.3)
-        .setCollisionGroups(groups(GROUP.ground, 0xffff)),
+        .setCollisionGroups(groups(GROUP.ground, hits)),
       this.fixedBody,
     );
     this.statics.add(c.handle);
@@ -152,6 +168,29 @@ export class Sim {
     this.doorCols.delete(id);
     this.emit('door', { id, locked: false, p: d.at.clone() });
     return true;
+  }
+  // Gravity: the engine throttle's strength in the ship, the gravity setting in the arena. Everything with a body falls by the
+  // world's gravity; the giant's legs and the mines' flight read gNow.
+  pull() {
+    const g = this.systems ? this.systems.node('throttle').strength : this.cfg.gravity;
+    if (g === this.gNow) return;
+    this.gNow = g;
+    this.world.gravity = { x: 0, y: -9.81 * g, z: 0 };
+    if (!this.map && g < 1 && !this.lid) {
+      this.lid = this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(80, 1, 80).setTranslation(0, 13, 0).setCollisionGroups(groups(GROUP.ground, 0xffff)),
+        this.ground.parent(),
+      ); // the arena's roof, 12 m up, so nothing floats away for good
+    }
+  }
+  // Asks for a gravity (multiple of normal): in the ship by setting the engine throttle, which the field follows at its own
+  // rate (a broken throttle is stuck); in the arena at once.
+  setGravity(g) {
+    if (this.systems) this.systems.set('throttle', 'level', g);
+    else this.cfg.gravity = Math.max(0, g);
+  }
+  gravityWanted() {
+    return this.systems ? this.systems.node('throttle').level : this.cfg.gravity;
   }
   roomAt(x, z) {
     return this.map ? this.map.roomAt(x, z) : null;
@@ -671,6 +710,7 @@ export class Sim {
         const v = p.rb.linvel();
         (p.was ||= new V3()).set(v.x, v.y, v.z);
       }
+    this.pull();
     const mv = this.M.root.linvel();
     (this.M.was ||= new V3()).set(mv.x, mv.y, mv.z); // how fast everything was going before it touched
     this.world.step();

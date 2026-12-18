@@ -12,7 +12,9 @@ Open `index.html` with a double-click. One fighter, one giant and a pack of smal
 | Q | sword: thrust forward; mallet: leap slam; the gun and mines have none |
 | E, hold to load | shield bash, crushing blow, or laser beam; with mines, E sets off every mine at once |
 | F | sword and mallet direction: automatic, always sideways, always downward |
-| Space | dodge |
+| Space | jump; Space again in the air: a short booster back down |
+| C | dodge |
+| G | gravity test: 100%, 50%, 20%, none, 150% (in the ship it moves the engine throttle, and the field follows) |
 | Shift | slow motion |
 | T | new monster, any time |
 | L | how the fighter is drawn: mature (finer cubes, adult build; the default) or classic |

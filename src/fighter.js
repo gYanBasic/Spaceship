@@ -30,6 +30,9 @@ const STAND = 1.05,
   G = 28,
   REACH = 1.9,
   LEAP = 0.75,
+  JUMP = 7.85, // m/s upward: about 1.1 m high at normal gravity, higher as gravity weakens
+  DIVE = 6, // m/s downward from the booster, once a jump (Space again in the air)
+  AIR = 9, // m/s² of steering in the air (suit thrusters): enough to aim a landing, not to fly
   RUN = 6.6;
 const HITS = GROUP.limb | GROUP.monster | GROUP.debris | GROUP.mob;
 
@@ -522,6 +525,10 @@ export const FighterMixin = {
       v = toV(F.root.linvel());
     F.pos.set(rp.x, 0, rp.z);
     F.air = Math.max(0, rp.y - STAND);
+    if (F.jumped && F.air <= 0.06 && v.y <= 0.5) {
+      F.jumped = false;
+      this.emit('land', { p: F.pos.clone(), hard: v.y < -9 });
+    }
     const airborne = F.air > 0.06,
       walking = F.wish.lengthSq() > 0.01,
       free = ['guard', 'windup', 'recover'].includes(F.mode);
@@ -566,7 +573,18 @@ export const FighterMixin = {
           F.hot = ARMS[F.arm].hip ? 1.4 : 0.7;
           F.load = 0;
         };
-      if (
+      if (q.skill === 'jump' && airborne && F.jumped && !F.dove) {
+        F.root.setLinvel({ x: v.x, y: Math.min(v.y, -DIVE), z: v.z }, true); // a booster back down: weak gravity cannot strand you
+        F.queued = null;
+        F.dove = true;
+        this.emit('dive', { p: F.pos.clone() });
+      } else if (ok && q.skill === 'jump' && (free || ['raise', 'charge', 'fire', 'beam'].includes(F.mode))) {
+        F.root.setLinvel({ x: v.x, y: JUMP, z: v.z }, true);
+        F.queued = null;
+        F.jumped = true;
+        F.dove = false;
+        this.emit('jump', { p: F.pos.clone() });
+      } else if (
         ok &&
         q.skill === 'dodge' &&
         F.rolled <= 0 &&
@@ -660,7 +678,12 @@ export const FighterMixin = {
         ).multiplyScalar(FIGHTER_KG * DT),
         true,
       );
-    } else if (airborne && F.mode === 'guard' && Math.abs(v.y) < 0.4)
+    } else if (airborne && F.jumped)
+      F.root.applyImpulse(
+        limit(want.clone().sub(v).setY(0).multiplyScalar(4), AIR).multiplyScalar(FIGHTER_KG * DT),
+        true,
+      ); // steering a jump
+    else if (airborne && F.mode === 'guard' && Math.abs(v.y) < 0.4)
       F.root.applyImpulse(
         F.pos
           .clone()

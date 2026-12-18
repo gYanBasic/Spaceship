@@ -37,7 +37,8 @@ const SKILLS = [
     ['block', 'RMB'],
     ['q', 'Q'],
     ['bash', 'E'],
-    ['dodge', 'Space'],
+    ['jump', 'Space'],
+    ['dodge', 'C'],
   ],
   KIT = {
     // what each button does with each weapon; a missing one does nothing
@@ -48,6 +49,7 @@ const SKILLS = [
       q: 'Thrust',
       bash: 'Shield bash (hold to load)',
       dodge: 'Dodge',
+      jump: 'Jump',
     },
     mallet: {
       name: 'Mallet',
@@ -56,9 +58,10 @@ const SKILLS = [
       q: 'Leap slam',
       bash: 'Crushing blow (hold to load)',
       dodge: 'Dodge',
+      jump: 'Jump',
     },
-    gun: { name: 'Laser gun', attack: 'Laser bolts', bash: 'Laser beam (hold to load)', dodge: 'Dodge' },
-    mines: { name: 'Sticky mines', attack: 'Throw a mine', bash: 'Set them all off', dodge: 'Dodge' },
+    gun: { name: 'Laser gun', attack: 'Laser bolts', bash: 'Laser beam (hold to load)', dodge: 'Dodge', jump: 'Jump' },
+    mines: { name: 'Sticky mines', attack: 'Throw a mine', bash: 'Set them all off', dodge: 'Dodge', jump: 'Jump' },
   },
   PLAY = { mobs: 6, map: 'ship' }; // the page starts in the ship with a pack of small robots; the checks start in the arena without
 
@@ -169,6 +172,7 @@ async function start() {
     scale = 1;
     hold = 0;
   }
+  let gWant = 1; // the gravity asked for last (a shared game cannot read the host's throttle setting directly)
   const respawn = () => {
     if (NET) return send({ t: 'cmd', k: 'respawn' });
     sim.respawnMonster();
@@ -239,7 +243,7 @@ async function start() {
   const use = k => {
     const skill = k === 'q' ? Q[sim.arm] : k;
     if (!skill) return;
-    if (hover && k !== 'dodge') {
+    if (hover && k !== 'dodge' && k !== 'jump') {
       lock = hover;
       lockEnd = sim.time + 0.25;
     }
@@ -257,7 +261,21 @@ async function start() {
     keys.add(e.code);
     if (e.code === 'Space') {
       e.preventDefault();
-      use('dodge');
+      use('jump');
+    }
+    if (e.code === 'KeyC') use('dodge');
+    if (e.code === 'KeyG') {
+      // a test of gravity: 100%, 50%, 20%, none, 150%, and round again (in the ship, through the engine throttle)
+      const now = NET ? gWant : sim.gravityWanted(),
+        steps = [1, 0.5, 0.2, 0, 1.5],
+        next = steps[(steps.findIndex(g => Math.abs(g - now) < 0.01) + 1) % steps.length];
+      gWant = next;
+      if (NET) send({ t: 'cmd', k: 'gravity', v: next });
+      else sim.setGravity(next);
+      say(
+        `Gravity ${Math.round(next * 100)}%` +
+          ((NET ? sim.systems : sim.systems) ? ': the engine throttle moves, the field follows' : ''),
+      );
     }
     if (e.code === 'KeyQ') use('q');
     if (e.code === 'KeyE') use('bash');
@@ -472,6 +490,7 @@ async function start() {
     if (w === 'starved') say('The fabricator runs out of scrap');
     if (w === 'rerouted') say('Coolant rerouted through the cargo hold');
     if (w === 'robot_out') say('A new robot walks out of the fabricator');
+    if (w === 'gravity') say(`Gravity holds at ${Math.round(e.strength * 100)}%`);
   };
   const story = e => {
     shipLine(e);
