@@ -1,0 +1,175 @@
+// Everything you see. Rules: few flat colours, hard shadows; red with a white core means heat (fire, plasma, laser), cyan is the shield, nothing else.
+import * as THREE from 'three';
+import { V, COLOR, MAT } from './voxels.js';
+import { Weapon, Shield, Flares } from './plasma.js';
+import { Arms } from './armsview.js';
+
+const C = { ground: 0x6f8c8a, disc: 0x86a29d, ring: 0x5d7876, far: 0x6f8c8a, sun: 0xfff1d8, sky: 0xa9c0cf };
+const HOT = [new THREE.Color(0xfffaf8), new THREE.Color(0xff2a1a), new THREE.Color(0xb80d08), new THREE.Color(0x5a0806)];
+
+const CHIP = [new THREE.Color(0x6f5fb0), new THREE.Color(0xb9bec6), new THREE.Color(0x54478c)], RUSTY = [new THREE.Color(0x8c4c35), new THREE.Color(0x2b2422), new THREE.Color(0x5e3328)]; // the giant's broken armour, and a robot's
+
+const FACES = [ // normal, then the two in-face axes
+  [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
+  [[0, 1, 0], [0, 0, 1], [1, 0, 0]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+  [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [0, 1, 0], [1, 0, 0]],
+];
+const LIN = COLOR.map(c => new THREE.Color(c));
+
+function partGeometry(g) {
+  const pos = [], nor = [], col = [], heat = [], idx = []; let n = 0;
+  g.each((x, y, z, m, i) => {
+    if (g.parted[i]) return;
+    const c = LIN[m], jit = 1 + (((x * 73 ^ y * 19 ^ z * 37) % 7) / 7 - 0.5) * 0.05;
+    for (const [N, U, W] of FACES) {
+      if (g.seen(x + N[0], y + N[1], z + N[2])) continue;
+      const ao = [];
+      for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        const cx = x + 0.5 + N[0] * 0.5 + (U[0] * a + W[0] * b) * 0.5, cy = y + 0.5 + N[1] * 0.5 + (U[1] * a + W[1] * b) * 0.5, cz = z + 0.5 + N[2] * 0.5 + (U[2] * a + W[2] * b) * 0.5;
+        pos.push((cx - g.ox) * V, (cy - g.oy) * V, (cz - g.oz) * V); nor.push(...N); heat.push(g.heat[i]);
+        const q = (u, w) => g.seen(x + N[0] + U[0] * u + W[0] * w, y + N[1] + U[1] * u + W[1] * w, z + N[2] + U[2] * u + W[2] * w) ? 1 : 0;
+        const s1 = q(a, 0), s2 = q(0, b), k = s1 && s2 ? 3 : s1 + s2 + q(a, b), s = jit * (1 - k * 0.13); ao.push(k);
+        col.push(c.r * s, c.g * s, c.b * s);
+      }
+      if (ao[0] + ao[2] > ao[1] + ao[3]) idx.push(n + 1, n + 2, n + 3, n + 1, n + 3, n); else idx.push(n, n + 1, n + 2, n, n + 2, n + 3);
+      n += 4;
+    }
+  });
+  const b = new THREE.BufferGeometry();
+  b.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); b.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  b.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); b.setAttribute('heatT', new THREE.Float32BufferAttribute(heat, 1)); b.setIndex(idx);
+  return b;
+}
+
+export class View {
+  constructor(canvas) {
+    const r = this.r = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true });
+    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.outputColorSpace = THREE.SRGBColorSpace;
+    const s = this.scene = new THREE.Scene(); s.background = new THREE.Color(C.far);
+    this.cam = new THREE.PerspectiveCamera(26, 1, 1, 120); this.focus = new THREE.Vector3(0, 1, 3); this.zoom = 27; this.turn = 0.62; // the camera looks in from one corner, so facing pairs never hide each other
+    this.shake = 0;
+    s.add(new THREE.HemisphereLight(C.sky, 0x54604f, 1.25));
+    const sun = this.sun = new THREE.DirectionalLight(C.sun, 2.7); sun.castShadow = true; // sun from the upper left
+    sun.shadow.mapSize.set(4096, 4096); const k = sun.shadow.camera; k.left = k.bottom = -17; k.right = k.top = 17; k.near = 1; k.far = 80; sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.02; sun.shadow.radius = 1;
+    s.add(sun, sun.target);
+    this.uni = { uTime: { value: 0 }, uA: { value: new THREE.Vector3() }, uB: { value: new THREE.Vector3(0, 1, 0) }, uGlow: { value: 1 } };
+    const tones = new THREE.DataTexture(new Uint8Array([96, 150, 222, 255]), 4, 1, THREE.RedFormat); tones.minFilter = tones.magFilter = THREE.NearestFilter; tones.needsUpdate = true;
+    this.mat = this.lit(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones }), true);
+    this.floorMat = this.lit(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones }), false);
+    this.makeGhost(); this.makeOutline();
+    this.meshes = new Map(); this.makeGround(); this.weapon = new Weapon(this.scene, this.uni); this.shield = new Shield(this.scene); this.arms = new Arms(this.scene); this.fx = new Flares(this.scene); this.makeBits(); this.makeMarks(); this.resize();
+  }
+
+  // Adds two things to a flat material: cut faces that cool from white to dark, and hard-edged light from the blade.
+  lit(m, heat) {
+    m.onBeforeCompile = sh => {
+      Object.assign(sh.uniforms, this.uni);
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>\n${heat ? 'attribute float heatT;' : ''} varying float vHeat; varying vec3 vW; varying vec3 vN;`)
+        .replace('#include <project_vertex>', `#include <project_vertex>\n vHeat = ${heat ? 'heatT' : '-1000.0'}; vW = (modelMatrix * vec4(transformed, 1.0)).xyz; vN = normalize(mat3(modelMatrix) * normal);`);
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\n varying float vHeat; varying vec3 vW; varying vec3 vN; uniform float uTime; uniform float uGlow; uniform vec3 uA; uniform vec3 uB;`)
+        .replace('#include <opaque_fragment>', `
+          vec3 ab = uB - uA; float bt = clamp(dot(vW - uA, ab) / dot(ab, ab), 0.0, 1.0); vec3 toB = uA + ab * bt - vW; float bd = length(toB);
+          float bl = uGlow * max(0.0, dot(normalize(vN), toB / bd) * 0.8 + 0.2) / (0.25 + bd * bd * ${heat ? '1.6' : '2.2'});
+          float band = bl > 1.1 ? 0.85 : bl > 0.5 ? 0.5 : bl > 0.24 ? 0.2 : 0.0;
+          outgoingLight = mix(outgoingLight, vec3(1.0, 0.1, 0.05) * (0.35 + diffuseColor.rgb * 1.1), band);
+          float age = uTime - vHeat;
+          if (age < 0.16) outgoingLight = vec3(1.0, 0.98, 0.96); else if (age < 0.75) outgoingLight = vec3(1.0, 0.13, 0.05);
+          else if (age < 1.7) outgoingLight = vec3(0.6, 0.03, 0.02); else if (age < 3.2) outgoingLight = mix(outgoingLight, vec3(0.2, 0.01, 0.01), 0.75);
+          #include <opaque_fragment>`);
+    };
+    m.customProgramCacheKey = () => heat ? 'cut' : 'floor'; return m;
+  }
+
+  makeGround() { // a plain field with one stepped disc: the arena, drawn like a poster
+    const S = 0.6, R = 26, pos = [], nor = [], col = [], idx = []; let n = 0; const A = new THREE.Color(C.ground), B = new THREE.Color(C.disc), K = new THREE.Color(C.ring);
+    const quad = (x0, z0, x1, z1, y, c) => { for (const [x, z] of [[x0, z0], [x0, z1], [x1, z1], [x1, z0]]) { pos.push(x, y, z); nor.push(0, 1, 0); col.push(c.r, c.g, c.b); } idx.push(n, n + 1, n + 2, n, n + 2, n + 3); n += 4; };
+    const ring = (x, z) => { const d = Math.hypot(x, z); return d < 13.6 ? (d > 12.3 && d < 12.9 ? 2 : 1) : d < 15 ? 2 : 0; };
+    quad(-90, -90, 90, -R * S, 0, A); quad(-90, R * S, 90, 90, 0, A); quad(-90, -R * S, -R * S, R * S, 0, A); quad(R * S, -R * S, 90, R * S, 0, A);
+    for (let i = -R; i < R; i++) for (let j = -R; j < R; j++) { const t = ring((i + 0.5) * S, (j + 0.5) * S); quad(i * S, j * S, (i + 1) * S, (j + 1) * S, 0, t === 2 ? K : t ? B : A); }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx);
+    const m = new THREE.Mesh(g, this.floorMat); m.receiveShadow = true; this.scene.add(m);
+  }
+
+  makeGhost() { // where the giant stands in front of the fighter, the fighter still shows through as a flat shape
+    this.own = this.mat.clone(); this.own.onBeforeCompile = this.mat.onBeforeCompile; this.own.customProgramCacheKey = this.mat.customProgramCacheKey; Object.assign(this.own, { stencilWrite: true, stencilRef: 1, stencilZPass: THREE.ReplaceStencilOp });
+    this.ghost = new THREE.MeshBasicMaterial({ color: 0xf3e9d2, transparent: true, opacity: 0.6, depthFunc: THREE.GreaterDepth, depthWrite: false, stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
+  }
+  // Outline: the monster's flat shape drawn again, nudged a few pixels each way, everywhere the monster itself is not.
+  makeOutline() {
+    this.foe = this.mat.clone(); this.foe.onBeforeCompile = this.mat.onBeforeCompile; this.foe.customProgramCacheKey = this.mat.customProgramCacheKey; Object.assign(this.foe, { stencilWrite: true, stencilRef: 2, stencilZPass: THREE.ReplaceStencilOp }); this.px = { value: new THREE.Vector2() };
+    this.rim = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]].map(([x, y]) => new THREE.ShaderMaterial({ side: THREE.DoubleSide, depthWrite: false, stencilWrite: true, stencilRef: 2, stencilFunc: THREE.NotEqualStencilFunc, uniforms: { px: this.px, o: { value: new THREE.Vector2(x, y) } }, vertexShader: 'uniform vec2 px, o; void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.xy += o * px * gl_Position.w; }', fragmentShader: 'void main() { gl_FragColor = vec4(1.0, 0.97, 0.86, 1.0); }' }));
+  }
+  outline(on) { // on: 'M' for the giant, one robot, or nothing
+    if (on) this.px.value.set(5 / innerWidth, 5 / innerHeight); for (const [p, m] of this.meshes) { if (p.owner !== 'M' && p.owner !== 'Z') continue; const show = !!on && (on === 'M' ? p.owner === 'M' && (!p.limb || p.attached) : p.z === on && p.z.alive && p.z.parts[p.role] === p); if (show && !m.rim) { m.rim = this.rim.map(mat => { const k = new THREE.Mesh(m.geometry, mat); k.renderOrder = 1; k.frustumCulled = false; m.add(k); return k; }); } if (m.rim) for (const k of m.rim) { k.visible = show; k.geometry = m.geometry; } } }
+  makeBits() {
+    this.MAXB = 900; this.bits = []; const m = this.bitMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), this.MAXB);
+    m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(this.MAXB * 3), 3); m.frustumCulled = false; m.count = 0; this.scene.add(m);
+  }
+  makeMarks() {
+    const box = new THREE.BoxGeometry(1, 1, 1); // the fighter's eye: where it looks, and when it notices
+    this.eye = new THREE.Mesh(box, new THREE.MeshBasicMaterial({ color: 0xfffdf0 })); this.scene.add(this.eye);
+    this.zeyes = []; this.zbox = box; // each robot's one eye: sickly yellow-green, and it never holds steady
+  }
+  robotEyes(sim) {
+    let i = 0; const on = new THREE.Color(0xd8ff3a), off = new THREE.Color(0x3b4214);
+    for (const z of sim.mobs) { const h = z.alive && z.parts.head && this.meshes.get(z.parts.head); if (!h) continue; let e = this.zeyes[i]; if (!e) { e = this.zeyes[i] = new THREE.Mesh(this.zbox, new THREE.MeshBasicMaterial({ color: 0xd8ff3a })); this.scene.add(e); } i++;
+      e.visible = true; e.quaternion.copy(h.quaternion); e.scale.set(V * 1.25, V * 0.95, V * 0.5); e.position.set(V * 0.6, V * 3.5, V * 2.85).applyQuaternion(h.quaternion).add(h.position); e.material.color.copy(off).lerp(on, Math.max(0, Math.min(1, z.eye))); }
+    for (; i < this.zeyes.length; i++) this.zeyes[i].visible = false;
+  }
+
+  spawn(p, v, size, life, kind) { if (this.bits.length < this.MAXB) this.bits.push({ p: p.clone(), v, size, life, t: 0, kind }); }
+  react(e) { // turn simulation events into visible hits
+    const R = k => (Math.random() - 0.5) * k, N = (x, y, z) => new THREE.Vector3(x, y, z), fx = this.fx, kick = k => { this.shake = Math.max(this.shake, k); }; this.arms.react(e, fx, this);
+    if (e.type === 'melt') for (const p of e.pts) { if (Math.random() > 34 / e.pts.length) continue;
+      if (Math.random() < 0.55) this.spawn(p, e.v.clone().multiplyScalar(0.35).addScaledVector(e.dir, Math.min(9, e.s * 0.3)).add(N(R(4), 1.5 + Math.random() * 3.5, R(4))), V * (0.5 + Math.random() * 0.4), 0.5 + Math.random() * 0.7, 'hot');
+      if (Math.random() < 0.5) fx.spark(p, e.dir.clone().multiplyScalar(4 + Math.random() * 9).add(N(R(8), R(8) + 2, R(8)))); if (Math.random() < 0.3) fx.puff(p, 0.25 + Math.random() * 0.3, 0.22);
+    }
+    if (e.type === 'clang') { for (let i = 0; i < Math.min(40, 6 + e.J * 0.4); i++) fx.spark(e.p, N(R(18), R(12) + 4, R(18))); fx.puff(e.p, Math.min(1.2, 0.35 + e.J * 0.006), 0.18); kick(Math.min(0.26, e.J * 0.002)); }
+    if (e.type === 'slice') kick(Math.min(0.12, e.J * 0.002)); if (e.type === 'meet') kick(0.2); if (e.type === 'sever') { kick(0.18); fx.puff(e.p, 1, 0.25); }
+    if (e.type === 'block' || e.type === 'bash') { this.shield.ripple(); fx.ring(e.p, e.n, e.type === 'bash' ? 1.5 : 1, 0x9af4ff); for (let i = 0; i < 14; i++) fx.spark(e.p, e.n.clone().multiplyScalar(4).add(N(R(9), R(9) + 2, R(9))), 0x9af4ff); kick(e.type === 'bash' ? 0.22 : 0.12); }
+    if (e.type === 'thud') kick(Math.min(0.25, e.s * 0.07)); if (e.type === 'stomp') { kick(0.07); this.dust(e.p, 16, 4); } if (e.type === 'topple') kick(0.35); if (e.type === 'loaded') { this.shield.ripple(); fx.ring(e.p, e.n, 1.1, 0x9af4ff); } if (e.type === 'shove') { const k = Math.min(1.6, e.J / 4000); kick(0.12 + k * 0.28); if (k > 0.7 && !e.mine) { fx.ring(e.p, N(0, 1, 0), 2 + k * 2, 0x9af4ff); this.dust(e.p, 30, 9); } }
+    if (e.type === 'arrive') { kick(0.2); this.dust(e.p, 40, 9); } if (e.type === 'zarrive' && !e.asleep) this.dust(e.p, 12, 4); if (e.type === 'zfall') this.dust(e.p, 10, 4); if (e.type === 'zhit') kick(0.08); if (e.type === 'zsever') { kick(0.06); fx.puff(e.p, 0.35, 0.18); }
+    if (e.type === 'fall' || e.type === 'down') { kick(0.25); this.dust(e.p, 22, 7); } if (e.type === 'land') { this.dust(e.p, e.hard ? 34 : 10, e.hard ? 10 : 5); if (e.hard) { kick(0.24); fx.ring(e.p.clone().setY(0.03), N(0, 1, 0), 2.6, 0xfffaf0); } }
+    if (e.type === 'leap' || e.type === 'dash' || e.type === 'dodge') this.dust(e.p, 10, 4); if (e.type === 'step' && e.v > 2) this.dust(e.p, 2, 1.4);
+  }
+  chips(pts, dir, s, rust) { const N = Math.min(70, pts.length); for (let i = 0; i < N; i++) { const p = pts[Math.random() * pts.length | 0]; this.spawn(p, dir.clone().multiplyScalar(s * (0.3 + Math.random() * 0.7)).add(new THREE.Vector3((Math.random() - 0.5) * 6, 1.5 + Math.random() * 4, (Math.random() - 0.5) * 6)), V * (0.6 + Math.random() * 0.5), 0.7 + Math.random() * 0.8, rust ? 'rust' : 'chip'); } } // broken armour: violet and pale, not hot
+  dust(p, n, k) { for (let i = 0; i < n; i++) { const a = Math.random() * 6.28, s = (0.5 + Math.random() * 0.5) * k * 0.5; this.spawn(p.clone().setY(0.07), new THREE.Vector3(Math.cos(a) * s, 0.4 + Math.random() * 0.8, Math.sin(a) * s), V * (0.7 + Math.random() * 0.7), 0.25 + Math.random() * 0.3, 'dust'); } }
+
+  resize() {
+    const w = innerWidth, h = innerHeight; this.r.setPixelRatio(Math.min(devicePixelRatio, 2)); this.r.setSize(w, h, false); this.cam.aspect = w / h; this.cam.updateProjectionMatrix();
+  }
+  clear() { for (const m of this.meshes.values()) { this.scene.remove(m); m.geometry.dispose(); } this.meshes.clear(); this.bits.length = 0; this.weapon.clear(); this.arms.clear(); this.fx.clear(); }
+
+  draw(sim, a, dt, real) {
+    const P = new THREE.Vector3(), Q = new THREE.Quaternion(), now = sim.time; this.uni.uTime.value = now;
+    for (const [p, m] of this.meshes) if (!sim.parts.has(p)) { this.scene.remove(m); m.geometry.dispose(); this.meshes.delete(p); }
+    for (const p of sim.parts) {
+      let m = this.meshes.get(p);
+      if (!m) { m = new THREE.Mesh(partGeometry(p.grid), this.mat); m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.ver = p.version; this.meshes.set(p, m); this.scene.add(m); if (p.owner === 'F') { m.material = this.own; m.renderOrder = 2; const g = new THREE.Mesh(m.geometry, this.ghost); g.renderOrder = 6; g.frustumCulled = false; m.add(g); } else if (p.owner === 'M' || p.owner === 'Z') m.material = this.foe; }
+      else if (m.ver !== p.version) { m.geometry.dispose(); m.geometry = partGeometry(p.grid); m.ver = p.version; }
+      m.position.lerpVectors(p.pp, p.p, a); m.quaternion.slerpQuaternions(p.pq, p.q, a);
+    }
+    this.outline(this.marked === 'M' ? sim.M.alive && 'M' : this.marked); const S = sim.S, F = sim.F; this.power = this.weapon.draw(sim, a, dt, now, this.cam); this.shield.draw(sim, a, dt, now); this.arms.draw(sim, a, dt, now, this.fx); this.fx.draw(dt, this.cam);
+    const M4 = new THREE.Matrix4(), SC = new THREE.Vector3();
+    // flying cubes
+    const keep = []; let k = 0; const dust = new THREE.Color(0xa7bdb6);
+    for (const b of this.bits) {
+      b.t += dt; if (b.t > b.life) continue; keep.push(b); const u = b.t / b.life;
+      if (b.kind !== 'dust') b.v.y -= 13 * dt; else b.v.multiplyScalar(Math.exp(-dt * 5)); b.p.addScaledVector(b.v, dt); if (b.p.y < b.size / 2) { b.p.y = b.size / 2; b.v.y *= -0.35; b.v.x *= 0.6; b.v.z *= 0.6; }
+      const s = b.size * (u > 0.6 ? (1 - u) / 0.4 : 1); Q.identity(); SC.set(s, s, s);
+      this.bitMesh.setMatrixAt(k, M4.compose(b.p, Q, SC)); this.bitMesh.setColorAt(k++, b.kind === 'dust' ? dust : b.kind === 'chip' ? CHIP[(b.size * 1e5 | 0) % 3] : b.kind === 'rust' ? RUSTY[(b.size * 1e5 | 0) % 3] : u < 0.18 ? HOT[0] : u < 0.55 ? HOT[1] : HOT[2]);
+    }
+    this.bits = keep; this.bitMesh.count = k; this.bitMesh.instanceMatrix.needsUpdate = true; this.bitMesh.instanceColor.needsUpdate = true;
+    // eye
+    const H = this.meshes.get(F.parts.head), alert = F.threat ? 1 : 0;
+    this.eye.quaternion.copy(H.quaternion); this.eye.scale.set(V * (alert ? 3.2 : 1.1), V * (alert ? 0.75 : 0.5), V * 0.5); this.eye.position.set(0, V * 3.5, V * 2.85).applyQuaternion(H.quaternion).add(H.position);
+    this.robotEyes(sim);
+    // camera: high, tilted, following the fighter but leaning toward the monster
+    const m = sim.M.alive ? sim.M.pos : sim.M.body.p, gap = Math.hypot(F.pos.x - m.x, F.pos.z - m.z), want = P.copy(F.pos).lerp(m, gap < 12 ? 0.45 : Math.max(0, 0.45 - (gap - 12) * 0.1)); want.y = 2.1 + F.air * 0.3;
+    this.focus.lerp(want, 1 - Math.exp(-real * 4)); this.shake *= Math.exp(-real * 11);
+    const pitch = 0.74, d = this.zoom, j = this.shake; this.cam.position.set(this.focus.x + Math.sin(this.turn) * Math.cos(pitch) * d + (Math.random() - 0.5) * j, this.focus.y + Math.sin(pitch) * d, this.focus.z + Math.cos(this.turn) * Math.cos(pitch) * d + (Math.random() - 0.5) * j);
+    this.cam.lookAt(this.focus.x, this.focus.y, this.focus.z);
+    this.sun.position.set(this.focus.x - 17, 26, this.focus.z + 7); this.sun.target.position.copy(this.focus);
+    this.r.render(this.scene, this.cam);
+  }
+}

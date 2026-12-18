@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voxel Clash</title>
+<style>
+  :root { --bone: #f3e9d2; --ink: #20222e; --hot: #e8380d; }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: #6f8c8a; color: var(--ink); font: 600 15px/1.35 Bahnschrift, "DIN Alternate", "Arial Narrow", sans-serif; overflow: hidden; height: 100vh; }
+  #c { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .ui { position: fixed; }
+  button { font: inherit; color: inherit; background: var(--bone); border: 0; padding: 9px 14px 8px; cursor: pointer; }
+  button:hover { background: #fffaf0; }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  .row { display: flex; flex-wrap: wrap; gap: 4px; }
+  #skills { left: 24px; bottom: 22px; pointer-events: none; }
+  .skill { background: var(--bone); padding: 9px 14px 8px; }
+  .skill.on, button[aria-pressed=true], .tuning #tune { background: var(--ink); color: var(--bone); }
+  kbd { font: inherit; opacity: .6; margin-right: 9px; }
+  #arms { left: 24px; bottom: 70px; }
+  #life { left: 50%; top: 24px; width: min(420px, 34vw); margin-left: max(-210px, -17vw); height: 16px; background: var(--ink); padding: 4px; transition: opacity .3s; }
+  #life.off { opacity: 0; } #life i, #life b { position: absolute; left: 4px; top: 4px; bottom: 4px; transform-origin: left; width: calc(100% - 8px); } #life i { background: var(--bone); } #life b { background: #8f7fd6; }
+  #foe { right: 24px; top: 20px; text-align: right; }
+  #foe p { margin-bottom: 6px; } #foes { justify-content: flex-end; }
+  #tools { right: 24px; bottom: 22px; }
+  #story { left: 24px; top: 20px; list-style: none; padding: 0; font-size: 23px; line-height: 1.2; pointer-events: none; }
+  #story li { width: max-content; max-width: 80vw; background: var(--ink); color: var(--bone); padding: 5px 13px 4px; margin-bottom: 4px; }
+  #panel { right: 24px; bottom: 70px; width: 280px; background: var(--bone); padding: 16px 18px 14px; display: none; }
+  .tuning #panel { display: block; }
+  #sliders label { display: grid; grid-template-columns: 1fr auto; margin-bottom: 7px; }
+  #sliders output { font-variant-numeric: tabular-nums; }
+  #sliders input { grid-column: 1 / 3; width: 100%; accent-color: var(--ink); height: 18px; }
+  #defaults { padding: 4px 0; text-decoration: underline; background: none; }
+  @media (max-width: 1600px) { #tools { bottom: 70px; } #panel { bottom: 118px; } }
+  @media (max-width: 1000px) { #story { font-size: 18px; top: 100px; } #tools { bottom: 118px; } #panel { bottom: 166px; } #foe { top: 56px; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<ul id="story" class="ui" aria-live="polite"></ul>
+<div id="life" class="ui off" role="img" aria-label="Monster health"><i></i><b></b></div>
+<div id="arms" class="ui row"></div>
+<div id="skills" class="ui row"></div>
+<div id="foe" class="ui"><p>Monster answers with</p><div id="foes" class="row"></div></div>
+<div id="panel" class="ui"><div id="sliders"></div><button id="defaults">Back to defaults</button></div>
+<div id="tools" class="ui row"><button id="slow" aria-pressed="true">Slow the clash</button><button id="tune"><kbd>Tab</kbd>Tune</button><button id="respawn"><kbd>T</kbd>New monster</button><button id="reset"><kbd>R</kbd>Reset</button></div>
+<script>/*BUNDLE*/</script>
+</body>
+</html>

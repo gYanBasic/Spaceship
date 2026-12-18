@@ -1,0 +1,21 @@
+{
+  "name": "voxelclash",
+  "version": "1.0.0",
+  "description": "A small arena where bodies and weapons really collide",
+  "scripts": {
+    "build": "node build.mjs",
+    "trial": "esbuild tools/trial.mjs --bundle --format=esm --platform=node --outdir=tools/out --out-extension:.js=.mjs --log-level=warning && node tools/out/trial.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "private": true
+}

@@ -1,0 +1,56 @@
+# Voxel Clash
+
+Open `index.html` with a double-click. One fighter, one giant and a pack of small zombie robots, and every meeting between them is worked out by physics.
+
+| Input | Action |
+|---|---|
+| WASD | move |
+| Mouse | aim |
+| 1, 2, 3, 4, or X for the next | sword and shield, two-handed mallet, two-handed laser gun, sticky mine launcher |
+| Left click | sword, mallet, laser bolts, or throw a sticky mine; hold to keep going |
+| Right click, held | block toward the cursor (sword and mallet only) |
+| Q | sword: thrust forward; mallet: leap slam; the gun and mines have none |
+| E, hold to load | shield bash, crushing blow, or laser beam; with mines, E sets off every mine at once |
+| F | sword and mallet direction: automatic, always sideways, always downward |
+| Space | dodge |
+| Shift | slow motion |
+| T | new monster, any time |
+| Tab / R / P | tune / reset / pause |
+
+The fighter has no health and cannot die. It can be knocked down or lose its sword, and gets both back by itself.
+
+The giant does have health, shown at the top. The last blow depends on the weapon: the sword cuts clean through, far past the tip of the blade; the mallet breaks what it hits into pieces; the laser burns a hole right through.
+
+Fire, plasma and laser are red with a white-hot core. Cyan is only the shield.
+
+## Sticky mines
+
+Key 4. Left click lobs a mine at whatever is under the cursor; it sticks to the first thing it touches (the giant, a robot, a loose piece or the floor), blinks faster and faster, and goes off 1.4 s later. E sets off every mine at once, even ones still in the air. Up to six can wait at a time; a seventh sets off the oldest. A blast sets off other mines near it.
+
+The blast is a shockwave that runs outward about 3.4 m. Whatever it reaches is thrown straight away from the blast, harder the nearer it was: robots go flying (and come apart within about a metre), loose pieces scatter, and the giant is shoved by how near the blast came to its body and legs, softer from the front and harder from the side or behind, like every other push. A mine on the tail tip whips the tail; one at its feet can knock it over. Your own mine knocks you down within about a metre. The numbers are `MINE` at the top of `src/mines.js`.
+
+## Small robots
+
+Rusty, hunched robots the fighter's size, half awake. They doze until you come near, then shuffle at you, swipe and try to grab hold. A grab slows you down; three holding on at once drag you to the ground. Anything that hits one hard enough knocks it over (the giant too), and it gets up again if it is not finished. A cut through the head kills; a cut through a limb takes it off, and a robot with no leg crawls. The sword cuts them apart, the mallet smashes them, a thrust or the laser goes right through. The fallen are replaced one at a time. How many: `Small robots` in the Tab panel (0 to 16, page default 6); the code is `src/zombies.js`.
+
+## Blocking
+
+The fighter covers itself without being told, but that only stops small hits; a full swing knocks the shield aside. Holding right click blocks harder, and pointing it at the incoming blow stops nearly all of it and the limb behind it. Holding it the wrong way is barely better than nothing and can leave the back open. The mallet and gun block a little less well than the shield, and hardly at all by reflex (`guardPower` in `src/contact.js`).
+
+## How contact works
+
+`src/contact.js` holds the one rule, and it does not know which limb or which attack is involved. The physics engine works out the push between two things that touch. Each side then takes that push according to its own weight. A committed move has a course and a limited thrust holding it there: if the hit leaves it near that course it carries on through, and if not it is stopped or knocked aside.
+
+**Where the push comes from matters.** Both fighters are sturdiest from the front, softer from the side and softest from behind (`GIVE` in `src/contact.js`: 1, 1.3, 1.9). Blocking a side makes it as sturdy as the front. The giant turns slowly enough to be outrun at close range, and about half the time it raises an arm and a wing against an attack from the side.
+
+**The sword only bites during a strike the player ordered** (`striking` in `src/sim.js`). At other times the fighter keeps it tucked clear of the monster.
+
+**Strikes** draw back, hold for a beat, speed up into the target and stop just past it (constants at the top of `src/fighter.js`). `pickStroke` chooses sideways or downward from the height and direction of the part being aimed at.
+
+A blade is never stopped by the monster. It pushes cubes aside, loses a little speed for each, and the body closes the gash again within a second (`cutPart` and `heal` in `src/sim.js`). Attacking from too close makes the fighter step back as part of the swing (`roomAhead` in `src/fighter.js`).
+
+## Changing it
+
+- `npm run build` packs `src/` into `index.html`
+- `npm run trial -- slam tail '{"force":0.2}'` plays 20 varied fights without graphics and counts the outcomes
+- `node tools/shots.mjs` and `node tools/play.mjs` save frames and press the real controls (through this PC's shot service)
