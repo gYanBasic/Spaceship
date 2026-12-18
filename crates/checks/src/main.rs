@@ -5,7 +5,10 @@
 //!
 //! To add a check: put `pub fn run() -> Result<(), String>` in src/<name>.rs, add `mod <name>;` and one line to CHECKS.
 mod boot;
+mod conduits;
+mod rooms;
 mod same;
+mod systems;
 
 type Check = fn() -> Result<(), String>;
 
@@ -16,6 +19,21 @@ const CHECKS: &[(&str, Check, &str)] = &[
         "same",
         same::run,
         "the same scripted fight twice gives the same fingerprint",
+    ),
+    (
+        "systems",
+        systems::run,
+        "the ship's systems on their own: cascades, answers, the mirror, breaking in",
+    ),
+    (
+        "conduits",
+        conduits::run,
+        "where each link's pipe, tray or belt runs; nothing in machines, laid the same twice",
+    ),
+    (
+        "rooms",
+        rooms::run,
+        "the ship: starts, the way through doors, walls, locks, weapons on machines, step time",
     ),
 ];
 
