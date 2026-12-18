@@ -11,6 +11,7 @@ import { MobsMixin } from './zombies.js';
 import { MinesMixin } from './mines.js';
 import { mapNamed } from './map.js';
 import { ShipMixin } from './ship.js';
+import { deepSolids } from './deep.js';
 export { DT };
 
 export const DEFAULTS = {
@@ -29,7 +30,7 @@ export const DEFAULTS = {
   foe: 'any', // any | tail | claw | wing | leg | swat | none
   players: 1, // fighters in the arena; each is driven by its own player
   gravity: 1, // gravity as a multiple of normal (in the ship the engine throttle sets it instead)
-  map: 'arena', // arena: the open disc of the first demo | ship: the rooms, doors and machines in data/rooms.json
+  map: 'arena', // arena: the open disc of the first demo | ship: the rooms, doors and machines in data/rooms.json | deep: a pit 24 m deep with a spiral ramp (src/deep.js)
 };
 export const ready = () => RAPIER.init();
 
@@ -78,9 +79,10 @@ export class Sim {
       tilt: 0,
       down: false,
     };
+    this.deep = this.cfg.map === 'deep';
     this.ground = w.createCollider(
       RAPIER.ColliderDesc.cuboid(80, 20, 80)
-        .setTranslation(0, -20, 0)
+        .setTranslation(this.deep ? 130 : 0, -20, 0) // in the deep room the hall has its own floors; this one is the giant's pen
         .setFriction(0.9)
         .setCollisionGroups(groups(GROUP.ground, 0xffff)),
       w.createRigidBody(RAPIER.RigidBodyDesc.fixed()),
@@ -88,9 +90,12 @@ export class Sim {
     // the ship: walls and machines are fixed bodies in the ground group, so everything that meets the floor meets them too
     this.statics = new Set();
     this.machines = new Map();
-    this.map = mapNamed(this.cfg.map);
+    this.map = this.deep ? null : mapNamed(this.cfg.map);
     this.systems = null;
-    if (this.map) {
+    if (this.deep) {
+      this.buildDeep();
+      this.makeMonster(new V3(75, 0, 0), -Math.PI / 2);
+    } else if (this.map) {
       this.buildMap();
       this.makeShip();
       const s = this.map.rooms.flatMap(r => r.giant)[0] || { x: 0, z: 0, yaw: 0 };
@@ -136,6 +141,59 @@ export class Sim {
         roof,
       );
     }
+  }
+  // The deep room (cfg.map 'deep'): every solid of src/deep.js as a fixed box, turned as it says; and a walled pen far
+  // away for the giant, which has not learned heights yet.
+  buildDeep() {
+    const fixed = (this.fixedBody = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed()));
+    this.deepSolids = deepSolids();
+    for (const b of this.deepSolids) {
+      const [x, y, z, w] = b.q,
+        c = this.world.createCollider(
+          RAPIER.ColliderDesc.cuboid(...b.h)
+            .setTranslation(...b.c)
+            .setRotation({ x, y, z, w })
+            .setFriction(0.3)
+            .setCollisionGroups(groups(GROUP.ground, 0xffff)),
+          fixed,
+        );
+      this.statics.add(c.handle);
+    }
+    for (const [x0, x1, z0, z1] of [
+      [55, 95, -21, -20],
+      [55, 95, 20, 21],
+      [54, 55, -21, 21],
+      [95, 96, -21, 21],
+    ])
+      this.box({ x0, x1, z0, z1, y0: 0, y1: 8 });
+  }
+  // The height of the ground under (x, z), looking down from y: the highest floor, ramp or stone below that point.
+  // Off every floor (only possible in the deep room) it is far below.
+  groundAt(x, z, y) {
+    if (!this.deep) return 0;
+    const ray = new RAPIER.Ray({ x, y, z }, { x: 0, y: -1, z: 0 }),
+      hit = this.world.castRay(ray, 80, true, undefined, groups(0xffff, GROUP.ground));
+    return hit ? y - hit.timeOfImpact : -80;
+  }
+  // The first solid along a line (a unit direction, up to len metres): the ship's walls, machines and shut doors, or the
+  // deep room's floors, ramp and walls. { t, p, n, box } or null; nothing in the arena (its floor is handled apart).
+  solidRay(from, dir, len) {
+    if (this.map) return this.map.ray(from, dir, len);
+    if (!this.deep) return null;
+    const hit = this.world.castRayAndGetNormal(
+      new RAPIER.Ray(from, dir),
+      len,
+      true,
+      undefined,
+      groups(0xffff, GROUP.ground),
+    );
+    if (!hit) return null;
+    return {
+      t: hit.timeOfImpact,
+      p: from.clone().addScaledVector(dir, hit.timeOfImpact),
+      n: toV(hit.normal),
+      box: null,
+    };
   }
   // one fixed box in the ground group: { x0, x1, y0, y1, z0, z1 }
   box(b, hits = 0xffff) {
@@ -734,7 +792,8 @@ export class Sim {
       if (F.up) {
         const t = F.root.translation();
         F.pos.set(t.x, 0, t.z);
-        F.air = Math.max(0, t.y - 1.05);
+        F.air = this.deep ? t.y - 1.05 : Math.max(0, t.y - 1.05); // below 0 only in the deep room
+        F.lift = F.air - F.gy;
         sh.p.copy(F.pos).addScaledVector(yawDir(sh.yaw), sh.dist);
         sh.p.y = sh.h + F.air;
       }

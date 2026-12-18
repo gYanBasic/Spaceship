@@ -172,6 +172,20 @@ async function start() {
     scale = 1;
     hold = 0;
   }
+  // K: the deep room (a pit with a spiral ramp, the test of ground at any height) and back to the ship
+  const deep = () => {
+    if (NET) return say('The deep room is for one player for now');
+    const to = sim.cfg.map === 'deep' ? 'ship' : 'deep';
+    sim.cfg.map = PLAY.map = to;
+    sim.cfg.mobs = to === 'deep' ? 0 : 6;
+    reset();
+    $('#deep').setAttribute('aria-pressed', to === 'deep');
+    say(to === 'deep' ? 'The deep room: walk the ramp down, or jump from stone to stone' : 'Back in the ship');
+  };
+  $('#deep').onclick = e => {
+    deep();
+    e.currentTarget.blur();
+  };
   let gWant = 1; // the gravity asked for last (a shared game cannot read the host's throttle setting directly)
   const respawn = () => {
     if (NET) return send({ t: 'cmd', k: 'respawn' });
@@ -290,6 +304,7 @@ async function start() {
     }
     if (e.code === 'KeyP' && !NET) paused = !paused;
     if (e.code === 'KeyO') flows();
+    if (e.code === 'KeyK') deep();
     if (e.code === 'Tab') {
       e.preventDefault();
       $('#tune').click();
@@ -384,6 +399,7 @@ async function start() {
     wish.applyAxisAngle(up, view.turn);
     if (!sim.map && sim.F.pos.length() > 22 && wish.dot(sim.F.pos) > 0) wish.set(0, 0, 0); // in the ship the walls do this
     ray.setFromCamera(mouse, view.cam);
+    plane.constant = -(0.6 + (sim.F.gy || 0)); // the mouse points at the floor the fighter stands on
     ray.ray.intersectPlane(plane, aim);
     if (sim.M.alive || sim.mobs.length) {
       const h = pick();

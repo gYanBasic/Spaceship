@@ -6,6 +6,7 @@ const soft = t => t * t * (3 - 2 * t);
 export class Gait {
   // stride(v): ground covered by one full cycle. plant(v): share of it each foot is down. lift(v): swing height.
   constructor(o, pos, yaw) {
+    this.floor = 0; // the ground's height under the walker (only the deep room changes it)
     Object.assign(this, o);
     this.ph = 0;
     this.going = false;
@@ -26,7 +27,7 @@ export class Gait {
   home(f, pos, yaw, width, split) {
     return pos
       .clone()
-      .setY(0)
+      .setY(this.floor)
       .addScaledVector(yawDir(yaw + Math.PI / 2), f.s * width)
       .addScaledVector(yawDir(yaw), f.s * split);
   }
@@ -100,14 +101,14 @@ export class Gait {
         to = this.going ? home.addScaledVector(dir, S * (B / 2 + (1 - t) * (1 - B))) : home,
         e = 0.45 * t + 0.55 * soft(t);
       f.p.lerpVectors(f.from, to, e);
-      f.p.y = Math.sin(Math.PI * Math.pow(t, 0.85)) * this.lift(this.going ? v : 0);
+      f.p.y = this.floor + Math.sin(Math.PI * Math.pow(t, 0.85)) * this.lift(this.going ? v : 0);
       f.yaw += wrap(yaw - f.yaw) * Math.min(1, dt * 14);
       const end = this.going && along > 0.2 ? -this.heel * this.go : 0;
       f.pitch = (f.off || 0) + (end - (f.off || 0)) * soft(clamp(t * 1.3, 0, 1));
       if (t >= 1) {
         f.down = true;
         f.done = true;
-        f.p.y = 0;
+        f.p.y = this.floor;
         landed && landed(f);
       }
     });

@@ -5,6 +5,7 @@ import { Weapon, Shield, Flares } from './plasma.js';
 import { Arms } from './armsview.js';
 import { ShipView, SHIP_SKY } from './shipview.js';
 import { Overlay } from './overlay.js';
+import { DeepView } from './deepview.js';
 import { skinOf, dress } from './skins.js';
 
 const C = { ground: 0x6f8c8a, disc: 0x86a29d, ring: 0x5d7876, far: 0x6f8c8a, sun: 0xfff1d8, sky: 0xa9c0cf };
@@ -183,6 +184,7 @@ function partGeometry(g) {
 export class View {
   constructor(canvas) {
     const r = (this.r = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true }));
+    r.localClippingEnabled = true; // the deep room cuts itself away above the fighter
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFShadowMap;
     r.outputColorSpace = THREE.SRGBColorSpace;
@@ -328,13 +330,15 @@ export class View {
   // The arena's field, or the ship's rooms (built once per map name; a reset only hands over the new game's doors).
   level(sim) {
     const map = sim.map || null,
-      name = map ? map.name : null;
+      name = map ? map.name : sim.deep ? 'deep' : null;
     if (name !== this.levelName) {
       if (this.ship) this.ship.dispose();
-      this.ship = null;
+      if (this.deep) this.deep.dispose();
+      this.ship = this.deep = null;
       this.levelName = name;
-      this.field.visible = !map;
-      this.scene.background.set(map ? SHIP_SKY : C.far);
+      this.field.visible = !name;
+      this.scene.background.set(name ? SHIP_SKY : C.far);
+      if (name === 'deep' && sim.deepSolids) this.deep = new DeepView(this.scene, sim.deepSolids, this.tones);
       if (map)
         this.ship = new ShipView(this.scene, map, {
           floorMat: this.floorMat,
@@ -855,7 +859,7 @@ export class View {
       lean *= this.see;
     }
     const want = P.copy(F.pos).lerp(m, lean);
-    want.y = 2.1 + F.air * 0.3;
+    want.y = 2.1 + (F.gy || 0) + (F.air - (F.gy || 0)) * 0.3; // the ground under the fighter, and a little of any jump
     this.focus.lerp(want, 1 - Math.exp(-real * 4));
     this.shake *= Math.exp(-real * 11);
     const pitch = 0.74,
@@ -870,6 +874,7 @@ export class View {
     if (this.ship) this.ship.light(sim.systems, real);
     this.overlay.draw(sim, real, this.flows);
     if (this.ship) this.ship.update(F.pos, this.turn, real);
+    if (this.deep) this.deep.update(F.gy || 0);
     this.sun.position.set(this.focus.x - 17, 26, this.focus.z + 7);
     this.sun.target.position.copy(this.focus);
     this.r.render(this.scene, this.cam);

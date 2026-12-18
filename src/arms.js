@@ -502,7 +502,7 @@ export const ArmsMixin = {
         h = this.cast(b.p, dir, len);
       b.t += DT;
       b.pp = b.p.clone();
-      const wall = this.map && this.map.ray(b.p, dir, len); // in the ship: walls, machines and shut doors stop a bolt
+      const wall = this.solidRay(b.p, dir, len); // in the ship: walls, machines and shut doors stop a bolt; in the deep room its floors
       if (wall && (!h || wall.t < h.t)) {
         b.dead = true;
         this.emit('scorch', { p: wall.p, n: wall.n, ground: true });
@@ -515,7 +515,7 @@ export const ArmsMixin = {
       }
       if (!h) {
         b.p.addScaledVector(dir, len);
-        if (b.p.y < 0.03) {
+        if (b.p.y < 0.03 && !this.deep) {
           b.dead = true;
           this.emit('scorch', { p: b.p.clone().setY(0.03), n: UP.clone(), ground: true });
         }
@@ -558,14 +558,14 @@ export const ArmsMixin = {
     if (!F.beam) F.beam = { n: 0 };
     const B = F.beam,
       h0 = this.cast(p, d, 40),
-      wall = this.map && this.map.ray(p, d, h0 ? h0.t : 40), // in the ship the beam ends on a wall
+      wall = this.solidRay(p, d, h0 ? h0.t : 40), // in the ship the beam ends on a wall
       h = wall ? null : h0;
     B.a = p;
     B.d = d;
     B.r = r;
     B.n++;
     let end = h ? h.p : wall ? wall.p : p.clone().addScaledVector(d, 40);
-    if (d.y < -0.01) {
+    if (d.y < -0.01 && !this.deep) {
       const t = -p.y / d.y;
       if (t < p.distanceTo(end)) end = p.clone().addScaledVector(d, t);
     }

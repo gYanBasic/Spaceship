@@ -86,7 +86,7 @@ export const MinesMixin = {
         const step = m.v.length() * DT,
           dir = m.v.clone().normalize(),
           h = this.cast(m.p, dir, step + 0.06),
-          wall = this.map && this.map.ray(m.p, dir, step + 0.06);
+          wall = this.solidRay(m.p, dir, step + 0.06);
         if (wall && (!h || wall.t < h.t)) {
           // in the ship a mine sticks to a wall, a machine or a shut door like it does to the floor
           m.ground = true;
@@ -108,7 +108,7 @@ export const MinesMixin = {
           });
         } else {
           m.p.addScaledVector(dir, step);
-          if (m.p.y <= 0.06) {
+          if (m.p.y <= 0.06 && !this.deep) {
             m.p.y = 0.06;
             m.ground = true;
             m.n = UP.clone();
@@ -149,10 +149,10 @@ export const MinesMixin = {
   },
   // in the ship, a wall between the blast and something shelters it
   walled(w, c) {
-    if (!this.map) return false;
+    if (!this.map && !this.deep) return false;
     const d = c.clone().sub(w.at),
       L = d.length();
-    return L > 0.1 && !!this.map.ray(w.at, d.divideScalar(L), L);
+    return L > 0.1 && !!this.solidRay(w.at, d.divideScalar(L), L);
   },
   away(w, c, lift = 0.3) {
     const d = c.clone().sub(w.at);

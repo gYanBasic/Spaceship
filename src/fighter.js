@@ -24,6 +24,7 @@ import { Gait } from './gait.js';
 import { SKELETON, ease as loosely } from './ragdoll.js';
 import { DT, GROUP, groups, Part } from './core.js';
 import { ARMS, HARM } from './arms.js';
+import { deepStart } from './deep.js';
 
 export const FIGHTER_KG = 105;
 const STAND = 1.05,
@@ -67,14 +68,16 @@ export const FighterMixin = {
   makeFighter(i = 0, n = 1) {
     const w = this.world,
       g = fighterGrids(),
-      starts = this.map ? this.map.rooms.flatMap(r => r.players) : [],
+      starts = this.map ? this.map.rooms.flatMap(r => r.players) : this.deep ? [deepStart()] : [],
       at = starts.length ? starts[i % starts.length] : null, // in the ship: the map's start spots (all face north for now)
       z0 = at ? at.z : 8,
       x0 = at ? at.x + Math.floor(i / starts.length) * 0.8 : (i - (n - 1) / 2) * 2.4; // side by side, facing the giant
     const F = (this.F = {
       i,
       pos: new V3(x0, 0, z0),
-      air: 0,
+      air: 0, // how high the body is carried above standing on y = 0 (below 0 only in the deep room)
+      gy: 0, // the ground's height under the fighter
+      lift: 0, // how high above that ground: in the air when more than a few cm,
       facing: Math.PI,
       faceV: 0,
       up: true,
@@ -472,7 +475,7 @@ export const FighterMixin = {
       m = this.M,
       v = toV(s.rb.linvel()),
       fv = toV(F.root.linvel());
-    if (v.length() < (F.air > 0.2 ? 1.6 : 2.8)) return null;
+    if (v.length() < (F.lift > 0.2 ? 1.6 : 2.8)) return null;
     const u = r ? yawDir(a) : null,
       vr = r ? v.clone().setY(0).dot(u) : 0,
       q = new V3();
@@ -524,12 +527,17 @@ export const FighterMixin = {
     const rp = F.root.translation(),
       v = toV(F.root.linvel());
     F.pos.set(rp.x, 0, rp.z);
-    F.air = Math.max(0, rp.y - STAND);
-    if (F.jumped && F.air <= 0.06 && v.y <= 0.5) {
+    if (this.deep) {
+      F.gy = this.groundAt(rp.x, rp.z, rp.y - 0.6);
+      F.gait.floor = F.gy;
+      F.air = rp.y - STAND;
+    } else F.air = Math.max(0, rp.y - STAND);
+    F.lift = F.air - F.gy;
+    if (F.jumped && F.lift <= 0.06 && v.y <= 0.5) {
       F.jumped = false;
       this.emit('land', { p: F.pos.clone(), hard: v.y < -9 });
     }
-    const airborne = F.air > 0.06,
+    const airborne = F.lift > 0.06,
       walking = F.wish.lengthSq() > 0.01,
       free = ['guard', 'windup', 'recover'].includes(F.mode);
 
@@ -695,7 +703,7 @@ export const FighterMixin = {
 
     // --- facing and gaze: look where you run, until there is something to fight
     let fy = F.aimYaw;
-    const lookAt = F.aim.clone().setY(1.2),
+    const lookAt = F.aim.clone().setY(F.gy + 1.2),
       busy = ['charge', 'fire', 'beam'].includes(F.mode);
     if (busy) {
       if (F.point) lookAt.copy(F.point);
@@ -704,7 +712,10 @@ export const FighterMixin = {
       fy = F.block ? F.aimYaw : F.facing + clamp(wrap(T.yaw - F.facing), -0.8, 0.8);
     } else if (walking && F.hot <= 0 && free && !F.block) {
       fy = yawOf(F.wish);
-      lookAt.copy(F.pos).addScaledVector(F.wish, 3).setY(1.4);
+      lookAt
+        .copy(F.pos)
+        .addScaledVector(F.wish, 3)
+        .setY(F.gy + 1.4);
     } else if (F.mode === 'dodge') fy = yawOf(F.dash);
     F.look.lerp(lookAt, T ? 0.22 : 0.08);
     F.faceV += (clamp(wrap(fy - F.facing) * 16, -13, 13) - F.faceV) * 0.16;
@@ -1288,7 +1299,7 @@ export const FighterMixin = {
     S.rb.applyTorqueImpulse(tq.clone().multiplyScalar(DT), true);
     if (F.contact > 0 && weak === 1) {
       const j = f.multiplyScalar((-DT * 0.8) / FIGHTER_KG);
-      if (F.air < 0.06) j.y = 0;
+      if (F.lift < 0.06) j.y = 0;
       F.root.applyImpulse(j.clone().multiplyScalar(FIGHTER_KG), true);
       F.faceV = clamp(F.faceV - (tq.y * DT) / 130, -6, 6);
       this.shocked(j.setY(0));
@@ -1305,7 +1316,7 @@ export const FighterMixin = {
     F.lean.addScaledVector(dv, 0.5 * k);
     const s = F.shock.length();
     this.log.shock = Math.max(this.log.shock, s);
-    if (s > 4 * this.cfg.footing * (F.air > 0.2 ? 0.9 : 1)) this.fall();
+    if (s > 4 * this.cfg.footing * (F.lift > 0.2 ? 0.9 : 1)) this.fall();
   }, // a shove. Too much and they lose their feet
   springOff(p) {
     // the slam was stopped dead: kick away from it instead of sticking to it
@@ -1335,7 +1346,7 @@ export const FighterMixin = {
   fall() {
     const F = this.F;
     if (!F.up) return;
-    const high = F.air > 0.3,
+    const high = F.lift > 0.3,
       v = limit(toV(F.root.linvel()), 7),
       P = F.parts;
     F.up = false;
@@ -1414,7 +1425,9 @@ export const FighterMixin = {
       if (w.length() > 16) rb.setAngvel(w.setLength(16), true);
     }
     F.pos.set(c.x, 0, c.z);
-    F.air = 0;
+    if (this.deep) F.gy = this.groundAt(c.x, c.z, c.y + 0.3);
+    F.air = F.gy;
+    F.lift = 0;
     if (F.t < 1.2 || (F.parts.torso.rb.linvel().y ** 2 > 0.2 && F.t < 3)) return;
     for (const j of F.joints) this.world.removeImpulseJoint(j, true); // robots reassemble themselves
     for (const k in F.parts) {
@@ -1428,7 +1441,7 @@ export const FighterMixin = {
     if (this.M.alive && d.length() < 2.4) F.pos.addScaledVector(d.normalize(), 2.5 - d.length());
     if (this.map) this.map.free(F.pos, 0.35); // never stand up inside a wall
     F.root.setEnabled(true);
-    F.root.setTranslation({ x: F.pos.x, y: STAND, z: F.pos.z }, true);
+    F.root.setTranslation({ x: F.pos.x, y: STAND + F.gy, z: F.pos.z }, true);
     F.root.setLinvel({ x: 0, y: 0, z: 0 }, true);
     F.up = true;
     F.rise = 0;
@@ -1449,7 +1462,7 @@ export const FighterMixin = {
       fwd = yawDir(F.facing),
       left = yawDir(F.facing + Math.PI / 2),
       vel = toV(F.root.linvel()).setY(0),
-      flying = F.air > 0.06,
+      flying = F.lift > 0.06,
       pace = vel.length();
     F.lean.multiplyScalar(Math.exp(-DT / 0.18));
     const lean = limit(
@@ -1509,7 +1522,7 @@ export const FighterMixin = {
           .addScaledVector(fwd, f.s > 0 ? 0.34 : -0.5);
         tuck.y = F.air + (f.s > 0 ? 0.42 : 0.24);
         f.p.lerp(tuck, 0.2);
-        f.p.y = Math.max(0, f.p.y);
+        f.p.y = Math.max(F.gy, f.p.y);
         f.yaw = F.facing;
         f.pitch += ((f.s > 0 ? 0.1 : 0.9) - f.pitch) * 0.15;
         f.down = false;
