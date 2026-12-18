@@ -12,19 +12,19 @@ import { MinesMixin } from './mines.js';
 export { DT };
 
 export const DEFAULTS = {
-  reaction: 0.12,    // seconds before the fighter notices a limb coming
-  heat: 1.0,         // plasma heat: how cheaply cubes melt
-  swordMass: 7,      // kg
-  force: 1.0,        // body weight behind the slam and the shield bash
-  footing: 1.0,      // grip and balance of the fighter
-  limbMass: 1.0,     // monster limb weight, multiplier
-  toughness: 1.0,    // monster armour, multiplier
-  speed: 1.0,        // how hard the monster swings
-  poise: 1.0,        // how hard the monster is to move or stagger
-  life: 1.0,         // monster health, multiplier
-  stroke: 'auto',    // auto | across | down: which way the sword swings
-  mobs: 0,           // how many small robots to keep in the arena (the page starts with 6)
-  foe: 'any',        // any | tail | claw | wing | leg | swat | none
+  reaction: 0.12, // seconds before the fighter notices a limb coming
+  heat: 1.0, // plasma heat: how cheaply cubes melt
+  swordMass: 7, // kg
+  force: 1.0, // body weight behind the slam and the shield bash
+  footing: 1.0, // grip and balance of the fighter
+  limbMass: 1.0, // monster limb weight, multiplier
+  toughness: 1.0, // monster armour, multiplier
+  speed: 1.0, // how hard the monster swings
+  poise: 1.0, // how hard the monster is to move or stagger
+  life: 1.0, // monster health, multiplier
+  stroke: 'auto', // auto | across | down: which way the sword swings
+  mobs: 0, // how many small robots to keep in the arena (the page starts with 6)
+  foe: 'any', // any | tail | claw | wing | leg | swat | none
 };
 export const ready = () => RAPIER.init();
 
@@ -32,113 +32,553 @@ const DRAG = 1.5; // speed energy a blade loses per cube it pushes aside
 const HEFT = { pelvis: 0.28, torso: 0.1, thigh: 0.32, shin: 0.07, foot: 0.03, uarm: 0.1, farm: 0.045, head: 0.05 }; // a limp body swings naturally when its limbs get lighter toward the ends
 
 export class Sim {
-  constructor(cfg = {}) { this.cfg = { ...DEFAULTS, ...cfg }; this.events = []; this.reset(); }
-  reset() {
-    if (this.world) this.world.free(); const w = this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 }); w.timestep = DT; w.numSolverIterations = 8; this.time = 0; this.parts = new Set(); this.byCol = new Map(); this.events.length = 0; this.arm = this.arm || this.cfg.arm || 'sword'; this.bolts = []; this.mines = []; this.waves = []; this.finish = null; this.solidAt = 0; this.hang = null;
-    this.log = { cut: 0, severed: [], plan: [], met: [], shield: [], contest: [], shove: [], fell: false, shock: 0, disarmed: false, stagger: 0, toppled: 0, sprung: 0, pushed: 0, tilt: 0, down: false };
-    this.ground = w.createCollider(RAPIER.ColliderDesc.cuboid(80, 20, 80).setTranslation(0, -20, 0).setFriction(0.9).setCollisionGroups(groups(GROUP.ground, 0xffff)), w.createRigidBody(RAPIER.RigidBodyDesc.fixed()));
-    this.makeMonster(); this.makeFighter(); this.F.aim.set(0, 0, 0); this.poseMonster(); this.makeMobs(); for (const p of this.parts) p.save();
+  constructor(cfg = {}) {
+    this.cfg = { ...DEFAULTS, ...cfg };
+    this.events = [];
+    this.reset();
   }
-  emit(type, o) { this.events.push({ type, ...o }); }
+  reset() {
+    if (this.world) this.world.free();
+    const w = (this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 }));
+    w.timestep = DT;
+    w.numSolverIterations = 8;
+    this.time = 0;
+    this.parts = new Set();
+    this.byCol = new Map();
+    this.events.length = 0;
+    this.arm = this.arm || this.cfg.arm || 'sword';
+    this.bolts = [];
+    this.mines = [];
+    this.waves = [];
+    this.finish = null;
+    this.solidAt = 0;
+    this.hang = null;
+    this.log = {
+      cut: 0,
+      severed: [],
+      plan: [],
+      met: [],
+      shield: [],
+      contest: [],
+      shove: [],
+      fell: false,
+      shock: 0,
+      disarmed: false,
+      stagger: 0,
+      toppled: 0,
+      sprung: 0,
+      pushed: 0,
+      tilt: 0,
+      down: false,
+    };
+    this.ground = w.createCollider(
+      RAPIER.ColliderDesc.cuboid(80, 20, 80)
+        .setTranslation(0, -20, 0)
+        .setFriction(0.9)
+        .setCollisionGroups(groups(GROUP.ground, 0xffff)),
+      w.createRigidBody(RAPIER.RigidBodyDesc.fixed()),
+    );
+    this.makeMonster();
+    this.makeFighter();
+    this.F.aim.set(0, 0, 0);
+    this.poseMonster();
+    this.makeMobs();
+    for (const p of this.parts) p.save();
+  }
+  emit(type, o) {
+    this.events.push({ type, ...o });
+  }
 
-  density(p) { if (p.dens) return p.dens; return (p.owner === 'F' || p.owner === 'Z' ? (HEFT[p.role.replace(/[LR]$/, '')] || 0.085) * (p.owner === 'Z' ? 0.75 : 1) : 0.00825) * (p.limb || p.limbish ? this.cfg.limbMass : 1); }
+  density(p) {
+    if (p.dens) return p.dens;
+    return (
+      (p.owner === 'F' || p.owner === 'Z'
+        ? (HEFT[p.role.replace(/[LR]$/, '')] || 0.085) * (p.owner === 'Z' ? 0.75 : 1)
+        : 0.00825) * (p.limb || p.limbish ? this.cfg.limbMass : 1)
+    );
+  }
   bodyFor(p, me, hits, lin, ang) {
-    const d = RAPIER.RigidBodyDesc.dynamic().setTranslation(p.p.x, p.p.y, p.p.z).setRotation(p.q).setLinearDamping(0.15).setAngularDamping(0.6); if (lin) d.setLinvel(lin.x, lin.y, lin.z); if (ang) d.setAngvel(ang);
-    const rb = this.world.createRigidBody(d); p.me = me; p.hits = hits; this.fitCollider(p, rb); return rb;
+    const d = RAPIER.RigidBodyDesc.dynamic()
+      .setTranslation(p.p.x, p.p.y, p.p.z)
+      .setRotation(p.q)
+      .setLinearDamping(0.15)
+      .setAngularDamping(0.6);
+    if (lin) d.setLinvel(lin.x, lin.y, lin.z);
+    if (ang) d.setAngvel(ang);
+    const rb = this.world.createRigidBody(d);
+    p.me = me;
+    p.hits = hits;
+    this.fitCollider(p, rb);
+    return rb;
   }
   fitCollider(p, rb = p.rb) {
-    if (p.col) { this.byCol.delete(p.col.handle); this.world.removeCollider(p.col, true); p.col = null; }
-    const { half, mid } = p.b, h = half.map(x => Math.max(0.04, x - 0.01)); p.mass = Math.max(0.3, p.grid.count * this.density(p)); p.inertia = p.mass * (half[0] ** 2 + half[1] ** 2 + half[2] ** 2) * 0.22 + 0.01; { const [x, y, z] = h.map(v => v * v / 3); p.about = [y + z, x + z, x + y].map(v => v * p.mass); } // how hard it is to turn, per axis
-    p.col = this.world.createCollider(RAPIER.ColliderDesc.cuboid(h[0], h[1], h[2]).setTranslation(...mid).setMass(p.mass).setFriction(0.5).setRestitution(0.15).setCollisionGroups(groups(p.me, p.hits)), rb); this.byCol.set(p.col.handle, p);
+    if (p.col) {
+      this.byCol.delete(p.col.handle);
+      this.world.removeCollider(p.col, true);
+      p.col = null;
+    }
+    const { half, mid } = p.b,
+      h = half.map(x => Math.max(0.04, x - 0.01));
+    p.mass = Math.max(0.3, p.grid.count * this.density(p));
+    p.inertia = p.mass * (half[0] ** 2 + half[1] ** 2 + half[2] ** 2) * 0.22 + 0.01;
+    {
+      const [x, y, z] = h.map(v => (v * v) / 3);
+      p.about = [y + z, x + z, x + y].map(v => v * p.mass);
+    } // how hard it is to turn, per axis
+    p.col = this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(h[0], h[1], h[2])
+        .setTranslation(...mid)
+        .setMass(p.mass)
+        .setFriction(0.5)
+        .setRestitution(0.15)
+        .setCollisionGroups(groups(p.me, p.hits)),
+      rb,
+    );
+    this.byCol.set(p.col.handle, p);
   }
 
   // ================================================================ where blade meets robot
-  blade(p, q) { const d = Z.clone().applyQuaternion(q), [a, b] = ARMS[this.F.arm].ends; return [p.clone().addScaledVector(d, a), p.clone().addScaledVector(d, b)]; }
+  blade(p, q) {
+    const d = Z.clone().applyQuaternion(q),
+      [a, b] = ARMS[this.F.arm].ends;
+    return [p.clone().addScaledVector(d, a), p.clone().addScaledVector(d, b)];
+  }
   cutPass() {
-    const S = this.S, F = this.F; if (F.grip < 0 || ARMS[F.arm].hip) return; if (F.arm === 'mallet') return this.malletPass(); const a = this.blade(S.pp, S.pq), b = this.blade(S.p, S.q), live = this.striking(); let touching = false; this.bladeMobs(a, b, live);
-    for (const p of [...this.parts]) { if (p.owner === 'F' || !this.parts.has(p) || (p.z && p.z.alive && !p.gone)) continue; const r = p.rad + 1.1; if (p.p.distanceToSquared(S.p) > r * r) continue; if (live ? this.cutPart(p, a, b) : this.brushes(p, b)) touching = true; } if (touching) { if (live) F.contact = 0.12; else { F.brushed = (F.brushed || 0) + 1; F.tuck = 0.3; } }
-  }
-  // The blade only bites during a strike the player asked for. Otherwise it is carried, and tucked away from whatever it would touch.
-  striking() { const F = this.F; return F.up && F.grip >= 1 && (F.mode === 'swing' || F.mode === 'chop' || (F.mode === 'leap' && !!F.fell) || (F.mode === 'thrust' && F.jab > 0.2) || (F.mode === 'recover' && F.t < 0.05 && F.struck)); }
-  brushes(part, [A, B]) {
-    const g = part.grid, iq = part.q.clone().invert(); for (let i = 0; i <= 8; i++) { const o = A.clone().lerp(B, i / 8).sub(part.p).applyQuaternion(iq).divideScalar(V), x = Math.floor(o.x + g.ox), y = Math.floor(o.y + g.oy), z = Math.floor(o.z + g.oz); for (let k = -1; k <= 1; k++) if (g.get(x + k, y, z) || g.get(x, y, z + k)) return true; } return false;
-  }
-  cutPart(part, w0, w1) {
-    const g = part.grid, S = this.S, F = this.F, m0 = this.M, c = this.cfg, iq0 = part.pq.clone().invert(), iq1 = part.q.clone().invert(), loc = (v, p, q) => { const o = v.clone().sub(p).applyQuaternion(q).divideScalar(V); o.x += g.ox; o.y += g.oy; o.z += g.oz; return o; };
-    const A0 = loc(w0[0], part.pp, iq0), B0 = loc(w0[1], part.pp, iq0), A1 = loc(w1[0], part.p, iq1), B1 = loc(w1[1], part.p, iq1), n = clamp(Math.ceil(Math.max(A0.distanceTo(A1), B0.distanceTo(B1)) / 0.6), 1, 14), R = 0.72, R2 = R * R;
-    let st = null, used = 0, deep = 0; const melted = [], A = new V3(), D = new V3(), unit = 85 / (0.25 + 0.75 * Math.max(0.02, c.heat)) * c.toughness * (part.limb ? (part.limb.kind === 'leg' ? 3.6 : 1) : part.role === 'head' ? 2 : part.role === 'body' ? 2 : 1);
-    for (let s = 1; s <= n; s++) {
-      A.lerpVectors(A0, A1, s / n); D.lerpVectors(B0, B1, s / n).sub(A); const L2 = D.lengthSq(), lo = k => Math.max(0, Math.floor(Math.min(A[k], A[k] + D[k]) - R)), hi = (k, m) => Math.min(m - 1, Math.floor(Math.max(A[k], A[k] + D[k]) + R)), x0 = lo('x'), x1 = hi('x', g.nx), y0 = lo('y'), y1 = hi('y', g.ny), z0 = lo('z'), z1 = hi('z', g.nz);
-      for (let z = z0; z <= z1; z++) for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-        const i = g.i(x, y, z), m = g.mat[i]; if (!m || g.parted[i]) continue; const px = x + 0.5 - A.x, py = y + 0.5 - A.y, pz = z + 0.5 - A.z, t = clamp((px * D.x + py * D.y + pz * D.z) / L2, 0, 1), ex = D.x * t - px, ey = D.y * t - py, ez = D.z * t - pz; if (ex * ex + ey * ey + ez * ez > R2) continue;
-        if (!st) st = this.meeting(part, part.world(new V3(g.lx(x), g.ly(y), g.lz(z)))); const cost = unit * TOUGH[m] - g.dmg[i], left = st.E - used;
-        if (left >= cost) { used += cost; g.set(x, y, z, 0); melted.push([x, y, z]); continue; }
-// The armour gives way but is not destroyed: it closes again behind the blade. Every cube pushed aside costs the blade some speed.
-        used += Math.min(Math.max(0, left), DRAG * Math.sqrt(TOUGH[m])); g.dmg[i] += st.E * 0.005; g.part(i, this.time + 0.45 + Math.random() * 0.5); deep++;
+    const S = this.S,
+      F = this.F;
+    if (F.grip < 0 || ARMS[F.arm].hip) return;
+    if (F.arm === 'mallet') return this.malletPass();
+    const a = this.blade(S.pp, S.pq),
+      b = this.blade(S.p, S.q),
+      live = this.striking();
+    let touching = false;
+    this.bladeMobs(a, b, live);
+    for (const p of [...this.parts]) {
+      if (p.owner === 'F' || !this.parts.has(p) || (p.z && p.z.alive && !p.gone)) continue;
+      const r = p.rad + 1.1;
+      if (p.p.distanceToSquared(S.p) > r * r) continue;
+      if (live ? this.cutPart(p, a, b) : this.brushes(p, b)) touching = true;
+    }
+    if (touching) {
+      if (live) F.contact = 0.12;
+      else {
+        F.brushed = (F.brushed || 0) + 1;
+        F.tuck = 0.3;
       }
     }
-    if (!st) return false;
-    const what = part.attached ? (part.limb.kind === 'leg' && m0.act && m0.act.kind === 'leg' && m0.act.limb === part.limb ? 'raised leg' : part.limb.name) : part.limb || part.role === 'chunk' ? 'debris' : part.role, slam = F.mode === 'thrust';
-    if (!F.met && st.s > 4 && ['swing', 'chop', 'thrust'].includes(F.mode) && what !== 'debris') { F.met = true; this.log.met.push(F.mode + ' ' + what); this.emit('meet', { what, mode: F.mode, p: st.p }); if (part.owner === 'M') this.hurt((HARM[F.mode] || 3) * (slam ? Math.sqrt(c.force) : 1), slam ? { kind: 'pierce', at: st.p, dir: F.course.clone().setY(0).normalize(), size: 0.5 } : { kind: 'cut', at: st.p, dir: st.dir, over: F.over || F.mode !== 'swing' }); } // run through: a hole
-    // Energy spent melting comes out of the meeting speed; both sides feel that same impulse.
-    const after = Math.sqrt(Math.max(0, st.s * st.s - 2 * used / st.m)), J = st.m * (st.s - after), j = st.dir.clone().multiplyScalar(J);
-    const share = st.share / (S.mass + st.share); (part.rb || m0.root).applyImpulseAtPoint(j, st.p, true); this.struck(part, J);
-    S.rb.applyImpulseAtPoint(j.clone().multiplyScalar(share - 1), st.p, true); if (share && F.up) { F.root.applyImpulse(j.clone().multiplyScalar(-share), true); const push = J * share / F.kg; F.jar += push; if (slam && what !== 'debris' && push > 0.05) { if (!F.clash) F.clash = { mode: 'thrust', what, J: 0 }; F.clash.J += J * share; if (push > (F.clash.top || 0)) { F.clash.top = push; F.clash.what = what; } F.quiet = 0; } }
-    if (melted.length) {
-      this.log.cut += melted.length; for (const [x, y, z] of melted) for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (g.get(x + dx, y + dy, z + dz)) { const i = g.i(x + dx, y + dy, z + dz); g.heat[i] = Math.max(g.heat[i], this.time - (dx * dx + dy * dy + dz * dz > 1 ? 0.5 : 0)); }
-      this.emit('melt', { pts: melted.map(([x, y, z]) => part.world(new V3(g.lx(x), g.ly(y), g.lz(z)))), v: st.v, dir: st.dir.clone(), s: st.s }); this.settle(part, what);
-    } else if (deep) part.version++;
-    if (deep) { if (st.s > 2.5) for (let k = 0; k < 3; k++) this.emit('melt', { pts: [st.p.clone()], v: st.v, dir: st.dir.clone(), s: st.s }); }
-    if (st.s > 4) this.emit(deep > 12 ? 'clang' : 'slice', { p: st.p, dir: st.dir.clone(), s: st.s, J, what }); if (slam && deep && what !== 'debris') this.drivenHome(F.kg * Math.hypot(F.course.length(), 9), F.course, st.p); if (slam && deep && F.jar > 2.6 * Math.sqrt(this.cfg.force) && what !== 'debris') { this.log.contest.push('thrust stopped by ' + what); this.emit('stopped', { mode: 'thrust', what, p: st.p, J }); F.root.setLinvel(toV(F.root.linvel()).multiplyScalar(0.2), true); F.mode = 'recover'; F.t = 0; F.rest = -1; F.struck = true; F.flat = false; } return true; // buried in something too big to go through
   }
-  meeting(part, p) { // relative motion and effective mass where the blade touches a part
-    const S = this.S, F = this.F, d = Z.clone().applyQuaternion(S.q), rs = p.clone().sub(toV(S.rb.worldCom())), vs = toV(S.rb.angvel()).cross(rs).add(toV(S.rb.linvel())), rb = part.rb || this.M.root, rr = p.clone().sub(toV(rb.worldCom()));
-    const vp = toV(rb.angvel()).cross(rr).add(toV(rb.linvel())), rel = vs.clone().sub(vp), perp = F.mode === 'thrust' ? rel.clone() : rel.clone().addScaledVector(d, -rel.dot(d)), s = perp.length(), dir = s > 1e-3 ? perp.divideScalar(s) : UP.clone();
-    const share = F.mode === 'thrust' ? 26 * this.cfg.force : 0, k = 1 / (S.mass + share) + rs.clone().cross(dir).lengthSq() / S.I * (share ? 0.12 : 1); // in a slam the arms are locked and the body falls behind the blade
-    const f = part.attached ? 2.2 : 1, M = part.rb ? part.mass * f : HULL_KG, I = part.rb ? part.inertia * f : HULL_I, m = 1 / (k + 1 / M + rr.clone().cross(dir).lengthSq() / I); return { p, rel, s, dir, m, share, E: (share ? 0.16 : F.mode === 'swing' ? 0.5 : 0.8) * m * s * s, v: vp }; // an attached segment drags its neighbours along
+  // The blade only bites during a strike the player asked for. Otherwise it is carried, and tucked away from whatever it would touch.
+  striking() {
+    const F = this.F;
+    return (
+      F.up &&
+      F.grip >= 1 &&
+      (F.mode === 'swing' ||
+        F.mode === 'chop' ||
+        (F.mode === 'leap' && !!F.fell) ||
+        (F.mode === 'thrust' && F.jab > 0.2) ||
+        (F.mode === 'recover' && F.t < 0.05 && F.struck))
+    );
+  }
+  brushes(part, [A, B]) {
+    const g = part.grid,
+      iq = part.q.clone().invert();
+    for (let i = 0; i <= 8; i++) {
+      const o = A.clone()
+          .lerp(B, i / 8)
+          .sub(part.p)
+          .applyQuaternion(iq)
+          .divideScalar(V),
+        x = Math.floor(o.x + g.ox),
+        y = Math.floor(o.y + g.oy),
+        z = Math.floor(o.z + g.oz);
+      for (let k = -1; k <= 1; k++) if (g.get(x + k, y, z) || g.get(x, y, z + k)) return true;
+    }
+    return false;
+  }
+  cutPart(part, w0, w1) {
+    const g = part.grid,
+      S = this.S,
+      F = this.F,
+      m0 = this.M,
+      c = this.cfg,
+      iq0 = part.pq.clone().invert(),
+      iq1 = part.q.clone().invert(),
+      loc = (v, p, q) => {
+        const o = v.clone().sub(p).applyQuaternion(q).divideScalar(V);
+        o.x += g.ox;
+        o.y += g.oy;
+        o.z += g.oz;
+        return o;
+      };
+    const A0 = loc(w0[0], part.pp, iq0),
+      B0 = loc(w0[1], part.pp, iq0),
+      A1 = loc(w1[0], part.p, iq1),
+      B1 = loc(w1[1], part.p, iq1),
+      n = clamp(Math.ceil(Math.max(A0.distanceTo(A1), B0.distanceTo(B1)) / 0.6), 1, 14),
+      R = 0.72,
+      R2 = R * R;
+    let st = null,
+      used = 0,
+      deep = 0;
+    const melted = [],
+      A = new V3(),
+      D = new V3(),
+      unit =
+        (85 / (0.25 + 0.75 * Math.max(0.02, c.heat))) *
+        c.toughness *
+        (part.limb ? (part.limb.kind === 'leg' ? 3.6 : 1) : part.role === 'head' ? 2 : part.role === 'body' ? 2 : 1);
+    for (let s = 1; s <= n; s++) {
+      A.lerpVectors(A0, A1, s / n);
+      D.lerpVectors(B0, B1, s / n).sub(A);
+      const L2 = D.lengthSq(),
+        lo = k => Math.max(0, Math.floor(Math.min(A[k], A[k] + D[k]) - R)),
+        hi = (k, m) => Math.min(m - 1, Math.floor(Math.max(A[k], A[k] + D[k]) + R)),
+        x0 = lo('x'),
+        x1 = hi('x', g.nx),
+        y0 = lo('y'),
+        y1 = hi('y', g.ny),
+        z0 = lo('z'),
+        z1 = hi('z', g.nz);
+      for (let z = z0; z <= z1; z++)
+        for (let y = y0; y <= y1; y++)
+          for (let x = x0; x <= x1; x++) {
+            const i = g.i(x, y, z),
+              m = g.mat[i];
+            if (!m || g.parted[i]) continue;
+            const px = x + 0.5 - A.x,
+              py = y + 0.5 - A.y,
+              pz = z + 0.5 - A.z,
+              t = clamp((px * D.x + py * D.y + pz * D.z) / L2, 0, 1),
+              ex = D.x * t - px,
+              ey = D.y * t - py,
+              ez = D.z * t - pz;
+            if (ex * ex + ey * ey + ez * ez > R2) continue;
+            if (!st) st = this.meeting(part, part.world(new V3(g.lx(x), g.ly(y), g.lz(z))));
+            const cost = unit * TOUGH[m] - g.dmg[i],
+              left = st.E - used;
+            if (left >= cost) {
+              used += cost;
+              g.set(x, y, z, 0);
+              melted.push([x, y, z]);
+              continue;
+            }
+            // The armour gives way but is not destroyed: it closes again behind the blade. Every cube pushed aside costs the blade some speed.
+            used += Math.min(Math.max(0, left), DRAG * Math.sqrt(TOUGH[m]));
+            g.dmg[i] += st.E * 0.005;
+            g.part(i, this.time + 0.45 + Math.random() * 0.5);
+            deep++;
+          }
+    }
+    if (!st) return false;
+    const what = part.attached
+        ? part.limb.kind === 'leg' && m0.act && m0.act.kind === 'leg' && m0.act.limb === part.limb
+          ? 'raised leg'
+          : part.limb.name
+        : part.limb || part.role === 'chunk'
+          ? 'debris'
+          : part.role,
+      slam = F.mode === 'thrust';
+    if (!F.met && st.s > 4 && ['swing', 'chop', 'thrust'].includes(F.mode) && what !== 'debris') {
+      F.met = true;
+      this.log.met.push(F.mode + ' ' + what);
+      this.emit('meet', { what, mode: F.mode, p: st.p });
+      if (part.owner === 'M')
+        this.hurt(
+          (HARM[F.mode] || 3) * (slam ? Math.sqrt(c.force) : 1),
+          slam
+            ? { kind: 'pierce', at: st.p, dir: F.course.clone().setY(0).normalize(), size: 0.5 }
+            : { kind: 'cut', at: st.p, dir: st.dir, over: F.over || F.mode !== 'swing' },
+        );
+    } // run through: a hole
+    // Energy spent melting comes out of the meeting speed; both sides feel that same impulse.
+    const after = Math.sqrt(Math.max(0, st.s * st.s - (2 * used) / st.m)),
+      J = st.m * (st.s - after),
+      j = st.dir.clone().multiplyScalar(J);
+    const share = st.share / (S.mass + st.share);
+    (part.rb || m0.root).applyImpulseAtPoint(j, st.p, true);
+    this.struck(part, J);
+    S.rb.applyImpulseAtPoint(j.clone().multiplyScalar(share - 1), st.p, true);
+    if (share && F.up) {
+      F.root.applyImpulse(j.clone().multiplyScalar(-share), true);
+      const push = (J * share) / F.kg;
+      F.jar += push;
+      if (slam && what !== 'debris' && push > 0.05) {
+        if (!F.clash) F.clash = { mode: 'thrust', what, J: 0 };
+        F.clash.J += J * share;
+        if (push > (F.clash.top || 0)) {
+          F.clash.top = push;
+          F.clash.what = what;
+        }
+        F.quiet = 0;
+      }
+    }
+    if (melted.length) {
+      this.log.cut += melted.length;
+      for (const [x, y, z] of melted)
+        for (let dz = -1; dz <= 1; dz++)
+          for (let dy = -1; dy <= 1; dy++)
+            for (let dx = -1; dx <= 1; dx++)
+              if (g.get(x + dx, y + dy, z + dz)) {
+                const i = g.i(x + dx, y + dy, z + dz);
+                g.heat[i] = Math.max(g.heat[i], this.time - (dx * dx + dy * dy + dz * dz > 1 ? 0.5 : 0));
+              }
+      this.emit('melt', {
+        pts: melted.map(([x, y, z]) => part.world(new V3(g.lx(x), g.ly(y), g.lz(z)))),
+        v: st.v,
+        dir: st.dir.clone(),
+        s: st.s,
+      });
+      this.settle(part, what);
+    } else if (deep) part.version++;
+    if (deep) {
+      if (st.s > 2.5)
+        for (let k = 0; k < 3; k++) this.emit('melt', { pts: [st.p.clone()], v: st.v, dir: st.dir.clone(), s: st.s });
+    }
+    if (st.s > 4) this.emit(deep > 12 ? 'clang' : 'slice', { p: st.p, dir: st.dir.clone(), s: st.s, J, what });
+    if (slam && deep && what !== 'debris') this.drivenHome(F.kg * Math.hypot(F.course.length(), 9), F.course, st.p);
+    if (slam && deep && F.jar > 2.6 * Math.sqrt(this.cfg.force) && what !== 'debris') {
+      this.log.contest.push('thrust stopped by ' + what);
+      this.emit('stopped', { mode: 'thrust', what, p: st.p, J });
+      F.root.setLinvel(toV(F.root.linvel()).multiplyScalar(0.2), true);
+      F.mode = 'recover';
+      F.t = 0;
+      F.rest = -1;
+      F.struck = true;
+      F.flat = false;
+    }
+    return true; // buried in something too big to go through
+  }
+  meeting(part, p) {
+    // relative motion and effective mass where the blade touches a part
+    const S = this.S,
+      F = this.F,
+      d = Z.clone().applyQuaternion(S.q),
+      rs = p.clone().sub(toV(S.rb.worldCom())),
+      vs = toV(S.rb.angvel()).cross(rs).add(toV(S.rb.linvel())),
+      rb = part.rb || this.M.root,
+      rr = p.clone().sub(toV(rb.worldCom()));
+    const vp = toV(rb.angvel()).cross(rr).add(toV(rb.linvel())),
+      rel = vs.clone().sub(vp),
+      perp = F.mode === 'thrust' ? rel.clone() : rel.clone().addScaledVector(d, -rel.dot(d)),
+      s = perp.length(),
+      dir = s > 1e-3 ? perp.divideScalar(s) : UP.clone();
+    const share = F.mode === 'thrust' ? 26 * this.cfg.force : 0,
+      k = 1 / (S.mass + share) + (rs.clone().cross(dir).lengthSq() / S.I) * (share ? 0.12 : 1); // in a slam the arms are locked and the body falls behind the blade
+    const f = part.attached ? 2.2 : 1,
+      M = part.rb ? part.mass * f : HULL_KG,
+      I = part.rb ? part.inertia * f : HULL_I,
+      m = 1 / (k + 1 / M + rr.clone().cross(dir).lengthSq() / I);
+    return { p, rel, s, dir, m, share, E: (share ? 0.16 : F.mode === 'swing' ? 0.5 : 0.8) * m * s * s, v: vp }; // an attached segment drags its neighbours along
   }
 
-  heal() { // the monster's body closes its own wounds; dead or severed parts stay open
-    const m = this.M; for (const p of this.parts) if (p.grid.wounds.length && m.alive && p.owner === 'M' && (!p.limb || p.attached) && p.grid.mend(this.time)) p.version++;
+  heal() {
+    // the monster's body closes its own wounds; dead or severed parts stay open
+    const m = this.M;
+    for (const p of this.parts)
+      if (p.grid.wounds.length && m.alive && p.owner === 'M' && (!p.limb || p.attached) && p.grid.mend(this.time))
+        p.version++;
   }
   // After cubes are gone: what is still holding on to what?
   settle(part, what) {
-    const g = part.grid, m = this.M;
-    if (part.limb) { const n = new Array(g.nz).fill(0); g.each((x, y, z) => n[z]++); for (let z = 0; z < g.nz; z++) if (n[z] > 0 && n[z] < part.full[z] * clamp(0.3 * Math.sqrt(this.cfg.limbMass), 0.2, 0.6)) for (let y = 0; y < g.ny; y++) for (let x = 0; x < g.nx; x++) if (g.get(x, y, z)) g.set(x, y, z, 0); } // a sliver cannot carry a swinging limb: it tears
-    if (g.count === 0) return this.drop(part, what);
-    const { label, sizes } = g.components(), v = this.velOf(part), biggest = sizes.indexOf(Math.max(...sizes)), near = (x, y, z, d) => { const i = g.nearest(x, y, z, d); return i < 0 ? -1 : label[i]; };
+    const g = part.grid,
+      m = this.M;
     if (part.limb) {
-      const next = part.next && part.next.joint ? part.next : null; let keep = near(0, 0, 0.04, 0.2); const far = next ? near(0, 0, part.len - 0.04, 0.2) : -1; if (next && (far !== keep || far < 0)) { this.unlink(next); this.sever(next, what); } const regrip = next && !next.joint && far >= 0;
-      if (keep < 0) { if (part.joint) this.unlink(part); this.sever(part, what); keep = far >= 0 ? far : biggest; } else if (part.attached && !next && sizes.some((x, i) => i !== keep && x > 190)) { this.log.severed.push(what); this.emit('sever', { p: part.p.clone(), what }); }
-      for (let id = 0; id < sizes.length; id++) if (id !== keep) { const b = this.breakOff(part, label, id, sizes[id], v); if (b && id === far && regrip) { b.limb = part.limb; b.rest = part.rest; b.len = part.len; b.full = part.full; b.attached = false; this.link(b, next); } }
-      if (regrip && keep === far) this.link(part, next); part.refresh(); this.fitCollider(part); return;
+      const n = new Array(g.nz).fill(0);
+      g.each((x, y, z) => n[z]++);
+      for (let z = 0; z < g.nz; z++)
+        if (n[z] > 0 && n[z] < part.full[z] * clamp(0.3 * Math.sqrt(this.cfg.limbMass), 0.2, 0.6))
+          for (let y = 0; y < g.ny; y++) for (let x = 0; x < g.nx; x++) if (g.get(x, y, z)) g.set(x, y, z, 0);
+    } // a sliver cannot carry a swinging limb: it tears
+    if (g.count === 0) return this.drop(part, what);
+    const { label, sizes } = g.components(),
+      v = this.velOf(part),
+      biggest = sizes.indexOf(Math.max(...sizes)),
+      near = (x, y, z, d) => {
+        const i = g.nearest(x, y, z, d);
+        return i < 0 ? -1 : label[i];
+      };
+    if (part.limb) {
+      const next = part.next && part.next.joint ? part.next : null;
+      let keep = near(0, 0, 0.04, 0.2);
+      const far = next ? near(0, 0, part.len - 0.04, 0.2) : -1;
+      if (next && (far !== keep || far < 0)) {
+        this.unlink(next);
+        this.sever(next, what);
+      }
+      const regrip = next && !next.joint && far >= 0;
+      if (keep < 0) {
+        if (part.joint) this.unlink(part);
+        this.sever(part, what);
+        keep = far >= 0 ? far : biggest;
+      } else if (part.attached && !next && sizes.some((x, i) => i !== keep && x > 190)) {
+        this.log.severed.push(what);
+        this.emit('sever', { p: part.p.clone(), what });
+      }
+      for (let id = 0; id < sizes.length; id++)
+        if (id !== keep) {
+          const b = this.breakOff(part, label, id, sizes[id], v);
+          if (b && id === far && regrip) {
+            b.limb = part.limb;
+            b.rest = part.rest;
+            b.len = part.len;
+            b.full = part.full;
+            b.attached = false;
+            this.link(b, next);
+          }
+        }
+      if (regrip && keep === far) this.link(part, next);
+      part.refresh();
+      this.fitCollider(part);
+      return;
     }
-    const keep = part.rb || part.role === 'body' ? biggest : near(0, 0, 0.05, 0.6); for (let id = 0; id < sizes.length; id++) if (id !== keep) this.breakOff(part, label, id, sizes[id], v);
-    if (keep < 0) { part.on = false; this.parts.delete(part); this.log.severed.push(part.role); this.emit('sever', { p: part.p.clone(), what: part.role }); if (part.role === 'head') this.killMonster(); return; } // came off its mount entirely
-    part.refresh(); if (part.rb) this.fitCollider(part); if (part === m.body && m.alive && g.count < part.start * 0.7) this.killMonster();
+    const keep = part.rb || part.role === 'body' ? biggest : near(0, 0, 0.05, 0.6);
+    for (let id = 0; id < sizes.length; id++) if (id !== keep) this.breakOff(part, label, id, sizes[id], v);
+    if (keep < 0) {
+      part.on = false;
+      this.parts.delete(part);
+      this.log.severed.push(part.role);
+      this.emit('sever', { p: part.p.clone(), what: part.role });
+      if (part.role === 'head') this.killMonster();
+      return;
+    } // came off its mount entirely
+    part.refresh();
+    if (part.rb) this.fitCollider(part);
+    if (part === m.body && m.alive && g.count < part.start * 0.7) this.killMonster();
   }
-  velOf(part) { const rb = part.rb || (part.z && part.z.root) || this.M.root; return { l: toV(rb.linvel()), a: toV(rb.angvel()), c: toV(rb.worldCom()) }; }
+  velOf(part) {
+    const rb = part.rb || (part.z && part.z.root) || this.M.root;
+    return { l: toV(rb.linvel()), a: toV(rb.angvel()), c: toV(rb.worldCom()) };
+  }
   breakOff(part, label, id, size, v) {
-    const g = part.grid.extract(label, id); if (size < 24) { const pts = []; g.each((x, y, z) => pts.push(part.world(new V3(g.lx(x), g.ly(y), g.lz(z))))); this.emit('melt', { pts, v: v.l.clone(), dir: UP.clone(), s: 3 }); return null; }
-    const n = new Part(g, 'D', 'chunk'); n.p.copy(part.p); n.q.copy(part.q); n.pp.copy(part.pp); n.pq.copy(part.pq); n.limbish = !!part.limb || part.limbish; const mid = n.world(new V3(...n.b.mid));
-    n.rb = this.bodyFor(n, GROUP.debris, GROUP.ground | GROUP.fighter | GROUP.rag | GROUP.debris, v.l.clone().add(v.a.clone().cross(mid.sub(v.c))), v.a); this.parts.add(n); return n;
+    const g = part.grid.extract(label, id);
+    if (size < 24) {
+      const pts = [];
+      g.each((x, y, z) => pts.push(part.world(new V3(g.lx(x), g.ly(y), g.lz(z)))));
+      this.emit('melt', { pts, v: v.l.clone(), dir: UP.clone(), s: 3 });
+      return null;
+    }
+    const n = new Part(g, 'D', 'chunk');
+    n.p.copy(part.p);
+    n.q.copy(part.q);
+    n.pp.copy(part.pp);
+    n.pq.copy(part.pq);
+    n.limbish = !!part.limb || part.limbish;
+    const mid = n.world(new V3(...n.b.mid));
+    n.rb = this.bodyFor(
+      n,
+      GROUP.debris,
+      GROUP.ground | GROUP.fighter | GROUP.rag | GROUP.debris,
+      v.l.clone().add(v.a.clone().cross(mid.sub(v.c))),
+      v.a,
+    );
+    this.parts.add(n);
+    return n;
   }
-  unlink(s) { if (s.joint) this.world.removeImpulseJoint(s.joint, true); s.joint = null; if (s.prev) s.prev.next = null; s.prev = null; }
-  link(a, next) { next.joint = this.world.createImpulseJoint(RAPIER.JointData.spherical({ x: 0, y: 0, z: a.len }, { x: 0, y: 0, z: 0 }), a.rb, next.rb, true); a.next = next; next.prev = a; }
-  sever(first, what) { let any = false; for (let s = first; s; s = s.next) if (s.attached) { this.loosen(s); any = true; } if (any) { this.log.severed.push(what); this.emit('sever', { p: first.p.clone(), what }); } } // past the cut nothing obeys the monster, but it keeps its speed
+  unlink(s) {
+    if (s.joint) this.world.removeImpulseJoint(s.joint, true);
+    s.joint = null;
+    if (s.prev) s.prev.next = null;
+    s.prev = null;
+  }
+  link(a, next) {
+    next.joint = this.world.createImpulseJoint(
+      RAPIER.JointData.spherical({ x: 0, y: 0, z: a.len }, { x: 0, y: 0, z: 0 }),
+      a.rb,
+      next.rb,
+      true,
+    );
+    a.next = next;
+    next.prev = a;
+  }
+  sever(first, what) {
+    let any = false;
+    for (let s = first; s; s = s.next)
+      if (s.attached) {
+        this.loosen(s);
+        any = true;
+      }
+    if (any) {
+      this.log.severed.push(what);
+      this.emit('sever', { p: first.p.clone(), what });
+    }
+  } // past the cut nothing obeys the monster, but it keeps its speed
   drop(part, what) {
-    if (part.next && part.next.joint) { const n = part.next; this.unlink(n); this.sever(n, what); } if (part.joint) this.unlink(part); if (part.rb) this.world.removeRigidBody(part.rb); part.rb = null; part.attached = false; part.on = false; this.parts.delete(part); if (part.limb) part.limb.segs = part.limb.segs.filter(s => s !== part);
+    if (part.next && part.next.joint) {
+      const n = part.next;
+      this.unlink(n);
+      this.sever(n, what);
+    }
+    if (part.joint) this.unlink(part);
+    if (part.rb) this.world.removeRigidBody(part.rb);
+    part.rb = null;
+    part.attached = false;
+    part.on = false;
+    this.parts.delete(part);
+    if (part.limb) part.limb.segs = part.limb.segs.filter(s => s !== part);
   }
 
   // ================================================================ one tick
   step() {
-    const F = this.F, S = this.S, sh = F.sh; this.time += DT; F.jar *= 0.985; for (const L of this.M.limbs) L.jolt = (L.jolt || 0) * 0.93; for (const p of this.parts) p.save(); if ((this.tick = (this.tick || 0) + 1) % 8 === 0) this.heal(); S.pp.copy(S.p); S.pq.copy(S.q); sh.pp.copy(sh.p); sh.pq.copy(sh.q); this.stepMonster(); this.stepFighter(); this.stepMobs();
-    for (const p of this.parts) if (p.twitch > 0 && p.rb) { p.twitch -= DT; p.rb.applyTorqueImpulse({ x: 0, y: Math.sin(this.time * 31 + p.id) * p.inertia * p.twitch * 1.1, z: 0 }, true); } // cut wires keep firing for a moment
-    const before = toV(F.root.linvel()); for (const p of this.parts) if (p.rb && p.attached) { const v = p.rb.linvel(); (p.was ||= new V3()).set(v.x, v.y, v.z); } const mv = this.M.root.linvel(); (this.M.was ||= new V3()).set(mv.x, mv.y, mv.z); // how fast everything was going before it touched
+    const F = this.F,
+      S = this.S,
+      sh = F.sh;
+    this.time += DT;
+    F.jar *= 0.985;
+    for (const L of this.M.limbs) L.jolt = (L.jolt || 0) * 0.93;
+    for (const p of this.parts) p.save();
+    if ((this.tick = (this.tick || 0) + 1) % 8 === 0) this.heal();
+    S.pp.copy(S.p);
+    S.pq.copy(S.q);
+    sh.pp.copy(sh.p);
+    sh.pq.copy(sh.q);
+    this.stepMonster();
+    this.stepFighter();
+    this.stepMobs();
+    for (const p of this.parts)
+      if (p.twitch > 0 && p.rb) {
+        p.twitch -= DT;
+        p.rb.applyTorqueImpulse({ x: 0, y: Math.sin(this.time * 31 + p.id) * p.inertia * p.twitch * 1.1, z: 0 }, true);
+      } // cut wires keep firing for a moment
+    const before = toV(F.root.linvel());
+    for (const p of this.parts)
+      if (p.rb && p.attached) {
+        const v = p.rb.linvel();
+        (p.was ||= new V3()).set(v.x, v.y, v.z);
+      }
+    const mv = this.M.root.linvel();
+    (this.M.was ||= new V3()).set(mv.x, mv.y, mv.z); // how fast everything was going before it touched
     this.world.step();
     if (F.up) this.contacts(before);
-    for (const p of this.parts) if (p.rb) { const t = p.rb.translation(), r = p.rb.rotation(); p.p.set(t.x, t.y, t.z); p.q.set(r.x, r.y, r.z, r.w); if (!p.attached) { const v = toV(p.rb.linvel()); if (v.length() > 16) p.rb.setLinvel(v.setLength(16), true); } } S.p.copy(S.rb.translation()); S.q.copy(S.rb.rotation());
-    if (F.up) { const t = F.root.translation(); F.pos.set(t.x, 0, t.z); F.air = Math.max(0, t.y - 1.05); sh.p.copy(F.pos).addScaledVector(yawDir(sh.yaw), sh.dist); sh.p.y = sh.h + F.air; } this.poseMonster(); this.poseFighter(); this.mobsAfter(); this.cutPass(); this.stepBolts(); this.stepBeam(); this.stepMines(); if (this.finish) this.finishNow(); this.settled();
+    for (const p of this.parts)
+      if (p.rb) {
+        const t = p.rb.translation(),
+          r = p.rb.rotation();
+        p.p.set(t.x, t.y, t.z);
+        p.q.set(r.x, r.y, r.z, r.w);
+        if (!p.attached) {
+          const v = toV(p.rb.linvel());
+          if (v.length() > 16) p.rb.setLinvel(v.setLength(16), true);
+        }
+      }
+    S.p.copy(S.rb.translation());
+    S.q.copy(S.rb.rotation());
+    if (F.up) {
+      const t = F.root.translation();
+      F.pos.set(t.x, 0, t.z);
+      F.air = Math.max(0, t.y - 1.05);
+      sh.p.copy(F.pos).addScaledVector(yawDir(sh.yaw), sh.dist);
+      sh.p.y = sh.h + F.air;
+    }
+    this.poseMonster();
+    this.poseFighter();
+    this.mobsAfter();
+    this.cutPass();
+    this.stepBolts();
+    this.stepBeam();
+    this.stepMines();
+    if (this.finish) this.finishNow();
+    this.settled();
   }
 }
 Object.assign(Sim.prototype, MonsterMixin, FighterMixin, ContactMixin, ArmsMixin, MobsMixin, MinesMixin);

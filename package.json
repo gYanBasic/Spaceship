@@ -15,7 +15,8 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "prettier": "^3.10.3"
   },
   "private": true
 }

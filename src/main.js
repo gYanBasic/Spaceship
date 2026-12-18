@@ -3,83 +3,505 @@ import { Sim, ready, DT, DEFAULTS } from './sim.js';
 import { View } from './view.js';
 import { Sound } from './sound.js';
 
-const $ = s => document.querySelector(s), pct = v => Math.round(v * 100) + '%';
+const $ = s => document.querySelector(s),
+  pct = v => Math.round(v * 100) + '%';
 const SLIDERS = [
-  ['force', 'Slam and bash power', 0.1, 2.5, 0.1, pct], ['heat', 'Blade heat', 0, 2, 0.05, pct], ['swordMass', 'Sword weight', 3, 16, 0.5, v => v + ' kg', true], ['footing', 'Footing', 0.2, 2, 0.05, pct], ['reaction', 'Reaction time', 0, 0.8, 0.01, v => Math.round(v * 1000) + ' ms'],
-  ['mobs', 'Small robots', 0, 16, 1, v => String(v)], ['life', 'Monster health', 0.1, 5, 0.1, pct, true], ['speed', 'Monster speed', 0.5, 1.5, 0.05, pct], ['limbMass', 'Monster limb weight', 0.4, 4, 0.1, pct, true], ['toughness', 'Monster armour', 0.3, 4, 0.1, pct], ['poise', 'Monster balance', 0.3, 3, 0.1, pct],
+  ['force', 'Slam and bash power', 0.1, 2.5, 0.1, pct],
+  ['heat', 'Blade heat', 0, 2, 0.05, pct],
+  ['swordMass', 'Sword weight', 3, 16, 0.5, v => v + ' kg', true],
+  ['footing', 'Footing', 0.2, 2, 0.05, pct],
+  ['reaction', 'Reaction time', 0, 0.8, 0.01, v => Math.round(v * 1000) + ' ms'],
+  ['mobs', 'Small robots', 0, 16, 1, v => String(v)],
+  ['life', 'Monster health', 0.1, 5, 0.1, pct, true],
+  ['speed', 'Monster speed', 0.5, 1.5, 0.05, pct],
+  ['limbMass', 'Monster limb weight', 0.4, 4, 0.1, pct, true],
+  ['toughness', 'Monster armour', 0.3, 4, 0.1, pct],
+  ['poise', 'Monster balance', 0.3, 3, 0.1, pct],
 ];
-const FOES = [['any', 'Anything'], ['tail', 'Tail'], ['claw', 'Claw'], ['wing', 'Wing'], ['leg', 'Raised leg'], ['none', 'Nothing']];
-const SKILLS = [['attack', 'LMB'], ['block', 'RMB'], ['q', 'Q'], ['bash', 'E'], ['dodge', 'Space']], KIT = { // what each button does with each weapon; a missing one does nothing
-  sword: { name: 'Sword and shield', attack: 'Sword', block: 'Block', q: 'Thrust', bash: 'Shield bash (hold to load)', dodge: 'Dodge' },
-  mallet: { name: 'Mallet', attack: 'Mallet', block: 'Block with the haft', q: 'Leap slam', bash: 'Crushing blow (hold to load)', dodge: 'Dodge' },
-  gun: { name: 'Laser gun', attack: 'Laser bolts', bash: 'Laser beam (hold to load)', dodge: 'Dodge' },
-  mines: { name: 'Sticky mines', attack: 'Throw a mine', bash: 'Set them all off', dodge: 'Dodge' },
-}, Q = { sword: 'thrust', mallet: 'slam' }, HIP = { gun: true, mines: true }, PLAY = { mobs: 6 }; // the page starts with a pack of small robots; the checks start without
+const FOES = [
+  ['any', 'Anything'],
+  ['tail', 'Tail'],
+  ['claw', 'Claw'],
+  ['wing', 'Wing'],
+  ['leg', 'Raised leg'],
+  ['none', 'Nothing'],
+];
+const SKILLS = [
+    ['attack', 'LMB'],
+    ['block', 'RMB'],
+    ['q', 'Q'],
+    ['bash', 'E'],
+    ['dodge', 'Space'],
+  ],
+  KIT = {
+    // what each button does with each weapon; a missing one does nothing
+    sword: {
+      name: 'Sword and shield',
+      attack: 'Sword',
+      block: 'Block',
+      q: 'Thrust',
+      bash: 'Shield bash (hold to load)',
+      dodge: 'Dodge',
+    },
+    mallet: {
+      name: 'Mallet',
+      attack: 'Mallet',
+      block: 'Block with the haft',
+      q: 'Leap slam',
+      bash: 'Crushing blow (hold to load)',
+      dodge: 'Dodge',
+    },
+    gun: { name: 'Laser gun', attack: 'Laser bolts', bash: 'Laser beam (hold to load)', dodge: 'Dodge' },
+    mines: { name: 'Sticky mines', attack: 'Throw a mine', bash: 'Set them all off', dodge: 'Dodge' },
+  },
+  Q = { sword: 'thrust', mallet: 'slam' },
+  HIP = { gun: true, mines: true },
+  PLAY = { mobs: 6 }; // the page starts with a pack of small robots; the checks start without
 
 async function start() {
   await ready();
-  const sim = new Sim(PLAY), view = new View($('#c')), snd = new Sound(), keys = new Set(); let acc = 0, last = performance.now(), scale = 1, slowClash = true, hold = 0, paused = false, manual = false, freeze = 0, after = 0, shown = 1;
+  const sim = new Sim(PLAY),
+    view = new View($('#c')),
+    snd = new Sound(),
+    keys = new Set();
+  let acc = 0,
+    last = performance.now(),
+    scale = 1,
+    slowClash = true,
+    hold = 0,
+    paused = false,
+    manual = false,
+    freeze = 0,
+    after = 0,
+    shown = 1;
 
   // ---- panels
-  const rows = {}, tabs = {};
+  const rows = {},
+    tabs = {};
   for (const [k, label, a, b, st, fmt, fresh] of SLIDERS) {
-    const row = document.createElement('label'); row.innerHTML = `<span>${label}</span><output></output><input type="range" min="${a}" max="${b}" step="${st}">`; const inp = row.querySelector('input'), out = row.querySelector('output'); rows[k] = v => { inp.value = v; out.textContent = fmt(+v); };
-    inp.oninput = () => { sim.cfg[k] = +inp.value; out.textContent = fmt(+inp.value); }; inp.onchange = () => { inp.blur(); if (fresh) reset(); }; $('#sliders').append(row);
+    const row = document.createElement('label');
+    row.innerHTML = `<span>${label}</span><output></output><input type="range" min="${a}" max="${b}" step="${st}">`;
+    const inp = row.querySelector('input'),
+      out = row.querySelector('output');
+    rows[k] = v => {
+      inp.value = v;
+      out.textContent = fmt(+v);
+    };
+    inp.oninput = () => {
+      sim.cfg[k] = +inp.value;
+      out.textContent = fmt(+inp.value);
+    };
+    inp.onchange = () => {
+      inp.blur();
+      if (fresh) reset();
+    };
+    $('#sliders').append(row);
   }
-  for (const [k, label] of FOES) { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { setFoe(k); b.blur(); }; $('#foes').append(b); tabs[k] = b; }
-  const guns = Object.keys(KIT), labels = () => { for (const [k, key] of SKILLS) { const d = $(`.skill[data-k=${k}]`), way = k === 'attack' && !HIP[sim.arm] ? { auto: '', across: ', sideways', down: ', downward' }[sim.cfg.stroke] : null; d.hidden = !KIT[sim.arm][k]; d.innerHTML = `<kbd>${key}</kbd>${KIT[sim.arm][k] || ''}${way === null ? '' : way + ' <kbd>F</kbd>'}`; } for (const b of $('#arms').children) b.setAttribute('aria-pressed', b.dataset.k === sim.arm); }, equip = k => { sim.equip(k); labels(); };
-  guns.forEach((k, i) => { const b = document.createElement('button'); b.dataset.k = k; b.innerHTML = `<kbd>${i + 1}</kbd>${KIT[k].name}`; b.onclick = () => { equip(k); b.blur(); }; $('#arms').append(b); });
-  for (const [k] of SKILLS) { const d = document.createElement('div'); d.className = 'skill'; d.dataset.k = k; $('#skills').append(d); } labels();
-  const lit = (k, on) => { const d = $(`.skill[data-k=${k}]`); if (d) d.classList.toggle('on', on); }, setFoe = k => { sim.cfg.foe = k; for (const n in tabs) tabs[n].setAttribute('aria-pressed', n === k); };
-  function reset() { sim.reset(); view.clear(); $('#story').replaceChildren(); acc = 0; scale = 1; hold = 0; }
-  const respawn = () => { sim.respawnMonster(); $('#story').replaceChildren(); };
-  $('#respawn').onclick = e => { respawn(); e.currentTarget.blur(); };
-  const sync = () => { for (const k in rows) rows[k](sim.cfg[k]); }; $('#defaults').onclick = e => { const foe = sim.cfg.foe; Object.assign(sim.cfg, DEFAULTS, PLAY, { foe }); sync(); reset(); e.currentTarget.blur(); };
-  $('#reset').onclick = e => { reset(); e.currentTarget.blur(); }; $('#tune').onclick = e => { document.body.classList.toggle('tuning'); e.currentTarget.blur(); }; $('#slow').onclick = e => { slowClash = !slowClash; e.currentTarget.setAttribute('aria-pressed', slowClash); e.currentTarget.blur(); };
+  for (const [k, label] of FOES) {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.onclick = () => {
+      setFoe(k);
+      b.blur();
+    };
+    $('#foes').append(b);
+    tabs[k] = b;
+  }
+  const guns = Object.keys(KIT),
+    labels = () => {
+      for (const [k, key] of SKILLS) {
+        const d = $(`.skill[data-k=${k}]`),
+          way =
+            k === 'attack' && !HIP[sim.arm]
+              ? { auto: '', across: ', sideways', down: ', downward' }[sim.cfg.stroke]
+              : null;
+        d.hidden = !KIT[sim.arm][k];
+        d.innerHTML = `<kbd>${key}</kbd>${KIT[sim.arm][k] || ''}${way === null ? '' : way + ' <kbd>F</kbd>'}`;
+      }
+      for (const b of $('#arms').children) b.setAttribute('aria-pressed', b.dataset.k === sim.arm);
+    },
+    equip = k => {
+      sim.equip(k);
+      labels();
+    };
+  guns.forEach((k, i) => {
+    const b = document.createElement('button');
+    b.dataset.k = k;
+    b.innerHTML = `<kbd>${i + 1}</kbd>${KIT[k].name}`;
+    b.onclick = () => {
+      equip(k);
+      b.blur();
+    };
+    $('#arms').append(b);
+  });
+  for (const [k] of SKILLS) {
+    const d = document.createElement('div');
+    d.className = 'skill';
+    d.dataset.k = k;
+    $('#skills').append(d);
+  }
+  labels();
+  const lit = (k, on) => {
+      const d = $(`.skill[data-k=${k}]`);
+      if (d) d.classList.toggle('on', on);
+    },
+    setFoe = k => {
+      sim.cfg.foe = k;
+      for (const n in tabs) tabs[n].setAttribute('aria-pressed', n === k);
+    };
+  function reset() {
+    sim.reset();
+    view.clear();
+    $('#story').replaceChildren();
+    acc = 0;
+    scale = 1;
+    hold = 0;
+  }
+  const respawn = () => {
+    sim.respawnMonster();
+    $('#story').replaceChildren();
+  };
+  $('#respawn').onclick = e => {
+    respawn();
+    e.currentTarget.blur();
+  };
+  const sync = () => {
+    for (const k in rows) rows[k](sim.cfg[k]);
+  };
+  $('#defaults').onclick = e => {
+    const foe = sim.cfg.foe;
+    Object.assign(sim.cfg, DEFAULTS, PLAY, { foe });
+    sync();
+    reset();
+    e.currentTarget.blur();
+  };
+  $('#reset').onclick = e => {
+    reset();
+    e.currentTarget.blur();
+  };
+  $('#tune').onclick = e => {
+    document.body.classList.toggle('tuning');
+    e.currentTarget.blur();
+  };
+  $('#slow').onclick = e => {
+    slowClash = !slowClash;
+    e.currentTarget.setAttribute('aria-pressed', slowClash);
+    e.currentTarget.blur();
+  };
 
   // ---- controls: WASD moves, the mouse aims, buttons and keys use skills
-  const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.6), mouse = new THREE.Vector2(0, 0.3), aim = new THREE.Vector3(), wish = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0); let lmb = false, rmb = false;
-  const stroke = () => { const all = ['auto', 'across', 'down'], k = sim.cfg.stroke = all[(all.indexOf(sim.cfg.stroke) + 1) % 3]; labels(); say({ auto: 'Picks the swing by itself', across: 'Always swings sideways', down: 'Always swings downward' }[k]); };
-  const use = k => { const skill = k === 'q' ? Q[sim.arm] : k; if (!skill) return; if (hover && k !== 'dodge') { lock = hover; lockEnd = sim.time + 0.25; } sim.use(skill); lit(k, true); setTimeout(() => lit(k, false), 160); };
-  addEventListener('keydown', e => { snd.wake(); if (e.repeat) { if (e.code === 'Space') e.preventDefault(); return; } keys.add(e.code); if (e.code === 'Space') { e.preventDefault(); use('dodge'); } if (e.code === 'KeyQ') use('q'); if (e.code === 'KeyE') { wantBash = sim.arm !== 'mines'; use('bash'); } if (e.code === 'KeyF') stroke(); if (/^Digit[1-4]$/.test(e.code)) equip(guns[e.code[5] - 1]); if (e.code === 'KeyX') equip(guns[(guns.indexOf(sim.arm) + 1) % guns.length]); if (e.code === 'KeyR') reset(); if (e.code === 'KeyT') respawn(); if (e.code === 'KeyP') paused = !paused; if (e.code === 'Tab') { e.preventDefault(); $('#tune').click(); } });
-  addEventListener('keyup', e => keys.delete(e.code)); addEventListener('blur', () => { keys.clear(); lmb = rmb = false; lit('block', false); });
-  addEventListener('pointermove', e => mouse.set(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2)); addEventListener('contextmenu', e => e.preventDefault());
+  const ray = new THREE.Raycaster(),
+    plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.6),
+    mouse = new THREE.Vector2(0, 0.3),
+    aim = new THREE.Vector3(),
+    wish = new THREE.Vector3(),
+    up = new THREE.Vector3(0, 1, 0);
+  let lmb = false,
+    rmb = false;
+  const stroke = () => {
+    const all = ['auto', 'across', 'down'],
+      k = (sim.cfg.stroke = all[(all.indexOf(sim.cfg.stroke) + 1) % 3]);
+    labels();
+    say({ auto: 'Picks the swing by itself', across: 'Always swings sideways', down: 'Always swings downward' }[k]);
+  };
+  const use = k => {
+    const skill = k === 'q' ? Q[sim.arm] : k;
+    if (!skill) return;
+    if (hover && k !== 'dodge') {
+      lock = hover;
+      lockEnd = sim.time + 0.25;
+    }
+    sim.use(skill);
+    lit(k, true);
+    setTimeout(() => lit(k, false), 160);
+  };
+  addEventListener('keydown', e => {
+    snd.wake();
+    if (e.repeat) {
+      if (e.code === 'Space') e.preventDefault();
+      return;
+    }
+    keys.add(e.code);
+    if (e.code === 'Space') {
+      e.preventDefault();
+      use('dodge');
+    }
+    if (e.code === 'KeyQ') use('q');
+    if (e.code === 'KeyE') {
+      wantBash = sim.arm !== 'mines';
+      use('bash');
+    }
+    if (e.code === 'KeyF') stroke();
+    if (/^Digit[1-4]$/.test(e.code)) equip(guns[e.code[5] - 1]);
+    if (e.code === 'KeyX') equip(guns[(guns.indexOf(sim.arm) + 1) % guns.length]);
+    if (e.code === 'KeyR') reset();
+    if (e.code === 'KeyT') respawn();
+    if (e.code === 'KeyP') paused = !paused;
+    if (e.code === 'Tab') {
+      e.preventDefault();
+      $('#tune').click();
+    }
+  });
+  addEventListener('keyup', e => keys.delete(e.code));
+  addEventListener('blur', () => {
+    keys.clear();
+    lmb = rmb = false;
+    lit('block', false);
+  });
+  addEventListener('pointermove', e => mouse.set((e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2));
+  addEventListener('contextmenu', e => e.preventDefault());
   // mousedown, not pointerdown: pressing a second button while the first is held fires no second pointerdown
-  $('#c').addEventListener('mousedown', e => { snd.wake(); if (e.button === 0) { lmb = true; wantBash = rmb && sim.arm === 'sword'; use('attack'); } if (e.button === 2) { rmb = true; lit('block', !HIP[sim.arm]); } }); addEventListener('mouseup', e => { if (e.button === 0) lmb = false; if (e.button === 2) { rmb = false; lit('block', false); } });
-  addEventListener('resize', () => view.resize()); addEventListener('wheel', e => { view.zoom = Math.max(14, Math.min(46, view.zoom * (1 + Math.sign(e.deltaY) * 0.08))); }, { passive: true });
+  $('#c').addEventListener('mousedown', e => {
+    snd.wake();
+    if (e.button === 0) {
+      lmb = true;
+      wantBash = rmb && sim.arm === 'sword';
+      use('attack');
+    }
+    if (e.button === 2) {
+      rmb = true;
+      lit('block', !HIP[sim.arm]);
+    }
+  });
+  addEventListener('mouseup', e => {
+    if (e.button === 0) lmb = false;
+    if (e.button === 2) {
+      rmb = false;
+      lit('block', false);
+    }
+  });
+  addEventListener('resize', () => view.resize());
+  addEventListener(
+    'wheel',
+    e => {
+      view.zoom = Math.max(14, Math.min(46, view.zoom * (1 + Math.sign(e.deltaY) * 0.08)));
+    },
+    { passive: true },
+  );
   // The part of the monster under the mouse. Attacking locks onto it: the blow follows that part even if the mouse slides off.
-  let wantBash = false, hover = null, lock = null, lockEnd = 0; const inv = new THREE.Quaternion(), lr = new THREE.Ray(), box = new THREE.Box3(), hitAt = new THREE.Vector3(); let at = null;
+  let wantBash = false,
+    hover = null,
+    lock = null,
+    lockEnd = 0;
+  const inv = new THREE.Quaternion(),
+    lr = new THREE.Ray(),
+    box = new THREE.Box3(),
+    hitAt = new THREE.Vector3();
+  let at = null;
   function pick() {
-    let best = null, bd = 1e9; for (const p of sim.parts) { if (p.z ? !p.z.alive || p.z.parts[p.role] !== p : p.owner !== 'M' || !sim.M.alive || !p.on || (p.limb && !p.attached)) continue; inv.copy(p.q).invert(); lr.origin.copy(ray.ray.origin).sub(p.p).applyQuaternion(inv); lr.direction.copy(ray.ray.direction).applyQuaternion(inv); const { half: h, mid: m } = p.b, g = p.z ? 0.2 : 0.12; box.min.set(m[0] - h[0] - g, m[1] - h[1] - g, m[2] - h[2] - g); box.max.set(m[0] + h[0] + g, m[1] + h[1] + g, m[2] + h[2] + g); if (lr.intersectBox(box, hitAt)) { const d = hitAt.distanceTo(lr.origin); if (d < bd) { bd = d; best = p; } } } at = null; if (best) { const h = sim.cast(ray.ray.origin, ray.ray.direction, 90); at = h && (best.z ? h.part.z === best.z : h.part.owner === 'M') ? h.p : best.world(new THREE.Vector3(...best.b.mid)); } return best;
+    let best = null,
+      bd = 1e9;
+    for (const p of sim.parts) {
+      if (
+        p.z
+          ? !p.z.alive || p.z.parts[p.role] !== p
+          : p.owner !== 'M' || !sim.M.alive || !p.on || (p.limb && !p.attached)
+      )
+        continue;
+      inv.copy(p.q).invert();
+      lr.origin.copy(ray.ray.origin).sub(p.p).applyQuaternion(inv);
+      lr.direction.copy(ray.ray.direction).applyQuaternion(inv);
+      const { half: h, mid: m } = p.b,
+        g = p.z ? 0.2 : 0.12;
+      box.min.set(m[0] - h[0] - g, m[1] - h[1] - g, m[2] - h[2] - g);
+      box.max.set(m[0] + h[0] + g, m[1] + h[1] + g, m[2] + h[2] + g);
+      if (lr.intersectBox(box, hitAt)) {
+        const d = hitAt.distanceTo(lr.origin);
+        if (d < bd) {
+          bd = d;
+          best = p;
+        }
+      }
+    }
+    at = null;
+    if (best) {
+      const h = sim.cast(ray.ray.origin, ray.ray.direction, 90);
+      at =
+        h && (best.z ? h.part.z === best.z : h.part.owner === 'M') ? h.p : best.world(new THREE.Vector3(...best.b.mid));
+    }
+    return best;
   }
   const spot = p => sim.spotOn(p);
-  const marked = () => { const p = lock || hover; return p && (p.z || (p.limb && p.world(new THREE.Vector3(...p.b.mid)).y < 3.4) ? p : sim.M.body); }, live = p => p.z ? p.z.alive && p.z.parts[p.role] === p : sim.M.alive && p.on && !(p.limb && !p.attached);
+  const marked = () => {
+      const p = lock || hover;
+      return p && (p.z || (p.limb && p.world(new THREE.Vector3(...p.b.mid)).y < 3.4) ? p : sim.M.body);
+    },
+    live = p => (p.z ? p.z.alive && p.z.parts[p.role] === p : sim.M.alive && p.on && !(p.limb && !p.attached));
   function steer() {
-    const k = (a, b) => (keys.has(a) || keys.has(b) ? 1 : 0); wish.set(k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft'), 0, k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp')); if (wish.lengthSq() > 1) wish.normalize(); wish.applyAxisAngle(up, view.turn); if (sim.F.pos.length() > 22 && wish.dot(sim.F.pos) > 0) wish.set(0, 0, 0);
-    ray.setFromCamera(mouse, view.cam); ray.ray.intersectPlane(plane, aim); if (sim.M.alive || sim.mobs.length) { const h = pick(); if (lock && ((lmb && !rmb) || sim.time < lockEnd || ['windup', 'swing', 'crouch', 'leap', 'brace', 'bash', 'charge', 'draw', 'thrust'].includes(sim.F.mode))) { if (!live(lock)) lock = lock.z || !sim.M.alive ? null : sim.M.body; } else lock = null; hover = h; const on = sim.arm === 'gun' ? hover : lock || hover; if (on) aim.copy(sim.arm === 'gun' ? at : spot(on)); } else hover = lock = null; const t = lock || hover; view.marked = t ? t.z || 'M' : null;
-    const held = keys.has('KeyE') || (lmb && rmb && sim.arm === 'sword'); sim.steer(wish, aim, rmb, held, marked(), HIP[sim.arm] && hover && at ? at.clone() : null);  if (held && wantBash && !sim.F.queued) { if (sim.F.mode === 'guard') sim.use('bash'); if (sim.F.mode === 'brace' || sim.F.mode === 'charge') wantBash = false; } else if (!held) wantBash = false; lit('bash', held); if (lmb && !rmb && !sim.F.queued && (sim.F.mode === 'recover' || (HIP[sim.arm] && sim.F.mode === 'guard'))) sim.use('attack');
+    const k = (a, b) => (keys.has(a) || keys.has(b) ? 1 : 0);
+    wish.set(k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft'), 0, k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp'));
+    if (wish.lengthSq() > 1) wish.normalize();
+    wish.applyAxisAngle(up, view.turn);
+    if (sim.F.pos.length() > 22 && wish.dot(sim.F.pos) > 0) wish.set(0, 0, 0);
+    ray.setFromCamera(mouse, view.cam);
+    ray.ray.intersectPlane(plane, aim);
+    if (sim.M.alive || sim.mobs.length) {
+      const h = pick();
+      if (
+        lock &&
+        ((lmb && !rmb) ||
+          sim.time < lockEnd ||
+          ['windup', 'swing', 'crouch', 'leap', 'brace', 'bash', 'charge', 'draw', 'thrust'].includes(sim.F.mode))
+      ) {
+        if (!live(lock)) lock = lock.z || !sim.M.alive ? null : sim.M.body;
+      } else lock = null;
+      hover = h;
+      const on = sim.arm === 'gun' ? hover : lock || hover;
+      if (on) aim.copy(sim.arm === 'gun' ? at : spot(on));
+    } else hover = lock = null;
+    const t = lock || hover;
+    view.marked = t ? t.z || 'M' : null;
+    const held = keys.has('KeyE') || (lmb && rmb && sim.arm === 'sword');
+    sim.steer(wish, aim, rmb, held, marked(), HIP[sim.arm] && hover && at ? at.clone() : null);
+    if (held && wantBash && !sim.F.queued) {
+      if (sim.F.mode === 'guard') sim.use('bash');
+      if (sim.F.mode === 'brace' || sim.F.mode === 'charge') wantBash = false;
+    } else if (!held) wantBash = false;
+    lit('bash', held);
+    if (lmb && !rmb && !sim.F.queued && (sim.F.mode === 'recover' || (HIP[sim.arm] && sim.F.mode === 'guard')))
+      sim.use('attack');
   }
 
   // ---- one line of plain words for each thing the two machines decide or suffer
-  let lastLine = '', lastAt = -9; const say = text => { if (text === lastLine && sim.time - lastAt < 1) return; lastLine = text; lastAt = sim.time; const li = document.createElement('li'); li.textContent = text; $('#story').append(li); while ($('#story').children.length > 4) $('#story').firstChild.remove(); setTimeout(() => li.remove(), 4200); };
-  const MOVE = { leap: 'Slam', bash: 'Bash', dodge: 'Dodge', swing: 'Swing', chop: 'Chop', thrust: 'Thrust' }, the = w => (w === 'body' ? 'monster' : w);
-  const story = e => { // worded by what moved what, never by which limb it was
-    if (e.type === 'zwake') say('The small robots stir'); if (e.type === 'dragged') say('Dragged down by robots'); if (e.type === 'zhit' && sim.F.held === 1) say('A robot grabs hold'); if (e.type === 'zsever') say(`Cuts off a robot's ${e.what}`); if (e.type === 'zdie') say({ cut: 'Robot cut in half', blunt: sim.arm === 'mines' ? 'Robot blown apart' : 'Robot smashed to pieces', pierce: 'Robot burned through' }[e.kind]);
-    if (e.type === 'stick' && e.what !== 'ground' && e.what !== 'debris') say(`Mine sticks to the ${e.what}`); if (e.type === 'trigger') say(e.n > 1 ? `Sets off ${e.n} mines` : 'Sets off the mine');
-    if (e.type === 'notice' && e.what !== 'debris' && e.what !== 'robot') say(e.air ? `Twists in the air to meet the ${e.what}` : e.plan === 'chop' ? `Sees the ${e.what}, winds up to chop it` : sim.arm === 'sword' ? `Sees the ${e.what}, shield ${e.side}` : HIP[sim.arm] ? `Sees the ${e.what} coming` : `Sees the ${e.what}, braces`);
-    if (e.type === 'through') say(`${MOVE[e.mode]} carries on through the ${the(e.what)}`); if (e.type === 'deflected' && e.mode !== 'bash') say(`${MOVE[e.mode]} knocked off course by the ${the(e.what)}`); if (e.type === 'stopped' && e.mode !== 'bash') say(`${MOVE[e.mode]} stopped by the ${the(e.what)}`);
-    if (e.type === 'meet' && e.mode !== 'swing') say(`${MOVE[e.mode]} meets the ${the(e.what)}`); if (e.type === 'block' && e.what !== 'debris' && e.s > 0.8) say(`Blocks the ${the(e.what)}`); if (e.type === 'bash') say(`Bashes the ${the(e.what)}`); if (e.type === 'sever') say(`Cuts off the ${e.what}`);
-    if (e.type === 'guarded') say('Monster guards its side'); if (e.type === 'shove' && e.where !== 'front') say((e.mine ? 'Blast ' : '') + { back: e.mine ? 'from behind' : 'Hits it from behind', side: e.mine ? 'on its open side' : 'Hits its open side', guard: e.mine ? 'into its guard' : 'Runs into its guard' }[e.where]);
-    if (e.type === 'loaded') say('Fully loaded'); if (e.type === 'solid') say(`Solid block, stops the ${the(e.what)}`); if (e.type === 'broken') say(e.held ? 'Block pointed the wrong way' : 'Too strong, shield knocked aside'); if (e.type === 'finish') say({ cut: 'Cut clean through', blunt: sim.arm === 'mines' ? 'Blown to pieces' : 'Smashed to pieces', pierce: 'Burned a hole straight through' }[e.kind]);
-    if (e.type === 'stagger') say('Monster staggers'); if (e.type === 'topple') say('Monster goes down'); if (e.type === 'fall') say(e.air ? 'Swatted out of the air' : 'Thrown off its feet'); if (e.type === 'disarm') say('Sword torn from its hand'); if (e.type === 'down') say('Monster destroyed. T brings a new one');
+  let lastLine = '',
+    lastAt = -9;
+  const say = text => {
+    if (text === lastLine && sim.time - lastAt < 1) return;
+    lastLine = text;
+    lastAt = sim.time;
+    const li = document.createElement('li');
+    li.textContent = text;
+    $('#story').append(li);
+    while ($('#story').children.length > 4) $('#story').firstChild.remove();
+    setTimeout(() => li.remove(), 4200);
+  };
+  const MOVE = { leap: 'Slam', bash: 'Bash', dodge: 'Dodge', swing: 'Swing', chop: 'Chop', thrust: 'Thrust' },
+    the = w => (w === 'body' ? 'monster' : w);
+  const story = e => {
+    // worded by what moved what, never by which limb it was
+    if (e.type === 'zwake') say('The small robots stir');
+    if (e.type === 'dragged') say('Dragged down by robots');
+    if (e.type === 'zhit' && sim.F.held === 1) say('A robot grabs hold');
+    if (e.type === 'zsever') say(`Cuts off a robot's ${e.what}`);
+    if (e.type === 'zdie')
+      say(
+        {
+          cut: 'Robot cut in half',
+          blunt: sim.arm === 'mines' ? 'Robot blown apart' : 'Robot smashed to pieces',
+          pierce: 'Robot burned through',
+        }[e.kind],
+      );
+    if (e.type === 'stick' && e.what !== 'ground' && e.what !== 'debris') say(`Mine sticks to the ${e.what}`);
+    if (e.type === 'trigger') say(e.n > 1 ? `Sets off ${e.n} mines` : 'Sets off the mine');
+    if (e.type === 'notice' && e.what !== 'debris' && e.what !== 'robot')
+      say(
+        e.air
+          ? `Twists in the air to meet the ${e.what}`
+          : e.plan === 'chop'
+            ? `Sees the ${e.what}, winds up to chop it`
+            : sim.arm === 'sword'
+              ? `Sees the ${e.what}, shield ${e.side}`
+              : HIP[sim.arm]
+                ? `Sees the ${e.what} coming`
+                : `Sees the ${e.what}, braces`,
+      );
+    if (e.type === 'through') say(`${MOVE[e.mode]} carries on through the ${the(e.what)}`);
+    if (e.type === 'deflected' && e.mode !== 'bash') say(`${MOVE[e.mode]} knocked off course by the ${the(e.what)}`);
+    if (e.type === 'stopped' && e.mode !== 'bash') say(`${MOVE[e.mode]} stopped by the ${the(e.what)}`);
+    if (e.type === 'meet' && e.mode !== 'swing') say(`${MOVE[e.mode]} meets the ${the(e.what)}`);
+    if (e.type === 'block' && e.what !== 'debris' && e.s > 0.8) say(`Blocks the ${the(e.what)}`);
+    if (e.type === 'bash') say(`Bashes the ${the(e.what)}`);
+    if (e.type === 'sever') say(`Cuts off the ${e.what}`);
+    if (e.type === 'guarded') say('Monster guards its side');
+    if (e.type === 'shove' && e.where !== 'front')
+      say(
+        (e.mine ? 'Blast ' : '') +
+          {
+            back: e.mine ? 'from behind' : 'Hits it from behind',
+            side: e.mine ? 'on its open side' : 'Hits its open side',
+            guard: e.mine ? 'into its guard' : 'Runs into its guard',
+          }[e.where],
+      );
+    if (e.type === 'loaded') say('Fully loaded');
+    if (e.type === 'solid') say(`Solid block, stops the ${the(e.what)}`);
+    if (e.type === 'broken') say(e.held ? 'Block pointed the wrong way' : 'Too strong, shield knocked aside');
+    if (e.type === 'finish')
+      say(
+        {
+          cut: 'Cut clean through',
+          blunt: sim.arm === 'mines' ? 'Blown to pieces' : 'Smashed to pieces',
+          pierce: 'Burned a hole straight through',
+        }[e.kind],
+      );
+    if (e.type === 'stagger') say('Monster staggers');
+    if (e.type === 'topple') say('Monster goes down');
+    if (e.type === 'fall') say(e.air ? 'Swatted out of the air' : 'Thrown off its feet');
+    if (e.type === 'disarm') say('Sword torn from its hand');
+    if (e.type === 'down') say('Monster destroyed. T brings a new one');
   };
 
   function tick(real) {
-    if (!manual) steer(); const F = sim.F, close = (F.coming && F.coming.t < 0.14 && F.pos.distanceTo(sim.M.pos) < 8) || F.contact > 0 || F.sh.hit > 0.2; if (close && hold <= -0.5) hold = 0.26; else hold -= real; // a short beat of slow motion as they meet
-    after -= real; const goal = keys.has('ShiftLeft') ? 0.2 : slowClash && after > 0 ? 0.28 : slowClash && hold > 0 ? 0.3 : 1; scale += (goal - scale) * Math.min(1, real * (goal < scale ? 16 : 7)); const still = freeze > 0 && slowClash && !manual; freeze -= real; const dt = paused ? 0 : still ? real * 0.05 : real * (manual ? 1 : scale); acc += dt;
-    while (acc >= DT) { sim.step(); acc -= DT; for (const e of sim.events) { if (e.type === 'meet') freeze = 0.06; if (e.type === 'zdie') freeze = Math.max(freeze, 0.035); if (e.type === 'finish') { freeze = 0.16; after = 1.1; } if (e.type === 'shove' && e.J > 3000) freeze = 0.09; view.react(e); story(e); snd.play(e, scale); } sim.events.length = 0; } snd.hum(view.power || 0, sim.cfg.heat, scale); view.draw(sim, acc / DT, dt, real); const m = sim.M, hp = Math.max(0, m.hp / m.full); shown = hp > shown ? hp : shown + (hp - shown) * Math.min(1, real * 3); $('#life b').style.transform = `scaleX(${hp})`; $('#life i').style.transform = `scaleX(${shown})`; $('#life').classList.toggle('off', !m.alive && shown < 0.01);
+    if (!manual) steer();
+    const F = sim.F,
+      close = (F.coming && F.coming.t < 0.14 && F.pos.distanceTo(sim.M.pos) < 8) || F.contact > 0 || F.sh.hit > 0.2;
+    if (close && hold <= -0.5) hold = 0.26;
+    else hold -= real; // a short beat of slow motion as they meet
+    after -= real;
+    const goal = keys.has('ShiftLeft') ? 0.2 : slowClash && after > 0 ? 0.28 : slowClash && hold > 0 ? 0.3 : 1;
+    scale += (goal - scale) * Math.min(1, real * (goal < scale ? 16 : 7));
+    const still = freeze > 0 && slowClash && !manual;
+    freeze -= real;
+    const dt = paused ? 0 : still ? real * 0.05 : real * (manual ? 1 : scale);
+    acc += dt;
+    while (acc >= DT) {
+      sim.step();
+      acc -= DT;
+      for (const e of sim.events) {
+        if (e.type === 'meet') freeze = 0.06;
+        if (e.type === 'zdie') freeze = Math.max(freeze, 0.035);
+        if (e.type === 'finish') {
+          freeze = 0.16;
+          after = 1.1;
+        }
+        if (e.type === 'shove' && e.J > 3000) freeze = 0.09;
+        view.react(e);
+        story(e);
+        snd.play(e, scale);
+      }
+      sim.events.length = 0;
+    }
+    snd.hum(view.power || 0, sim.cfg.heat, scale);
+    view.draw(sim, acc / DT, dt, real);
+    const m = sim.M,
+      hp = Math.max(0, m.hp / m.full);
+    shown = hp > shown ? hp : shown + (hp - shown) * Math.min(1, real * 3);
+    $('#life b').style.transform = `scaleX(${hp})`;
+    $('#life i').style.transform = `scaleX(${shown})`;
+    $('#life').classList.toggle('off', !m.alive && shown < 0.01);
   }
-  window.__demo = { sim, view, reset, setFoe, stop() { manual = true; }, step: tick };
-  const frame = now => { const real = Math.min(0.05, (now - last) / 1000); last = now; if (!manual) tick(real); requestAnimationFrame(frame); }; sync(); setFoe('any'); document.body.classList.add('ready'); requestAnimationFrame(frame);
+  window.__demo = {
+    sim,
+    view,
+    reset,
+    setFoe,
+    stop() {
+      manual = true;
+    },
+    step: tick,
+  };
+  const frame = now => {
+    const real = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    if (!manual) tick(real);
+    requestAnimationFrame(frame);
+  };
+  sync();
+  setFoe('any');
+  document.body.classList.add('ready');
+  requestAnimationFrame(frame);
 }
-start().catch(e => { document.querySelector('#story').innerHTML = '<li></li>'; document.querySelector('#story li').textContent = 'Could not start: ' + e.message; console.error(e); });
+start().catch(e => {
+  document.querySelector('#story').innerHTML = '<li></li>';
+  document.querySelector('#story li').textContent = 'Could not start: ' + e.message;
+  console.error(e);
+});
