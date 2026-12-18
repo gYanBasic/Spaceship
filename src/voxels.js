@@ -23,12 +23,21 @@ export const MAT = {
   RUST_D: 17,
   GRIME: 18,
   WIRE: 19,
+  // the fighter's finer, drawing-only body: plates, the frame under them, joints, and thin lines of light
+  SHELL: 20,
+  SHELL_D: 21,
+  FRAME: 22,
+  FRAME_L: 23,
+  SEAM: 24,
 };
-export const TOUGH = [0, 1, 1, 1, 1, 2.5, 0.5, 0.65, 0.5, 0.65, 0.3, 1.6, 4, 3, 1, 1, 0.8, 0.8, 0.8, 0.5];
+export const TOUGH = [
+  0, 1, 1, 1, 1, 2.5, 0.5, 0.65, 0.5, 0.65, 0.3, 1.6, 4, 3, 1, 1, 0.8, 0.8, 0.8, 0.5, 1, 1, 1, 1, 1,
+];
 export const COLOR = [
   // index = material
   0x000000, 0xf3e9d2, 0xcdbf9f, 0x20222e, 0x343848, 0x59606b, 0x0f1016, 0x8d94a0, 0xf3e9d2, 0xb9bec6, 0xa593dc,
-  0x463a78, 0x6f5fb0, 0xe2d6b8, 0x54478c, 0xc3b4ef, 0x8c4c35, 0x5e3328, 0x2b2422, 0xb9a27a,
+  0x463a78, 0x6f5fb0, 0xe2d6b8, 0x54478c, 0xc3b4ef, 0x8c4c35, 0x5e3328, 0x2b2422, 0xb9a27a, 0xd9d3c5, 0x9f998c,
+  0x2a2d34, 0x4a4f58, 0xfff2d8,
 ];
 
 export class Grid {
@@ -226,6 +235,7 @@ const M = MAT;
 const mirror = g => {
   // left/right copy
   const r = new Grid(g.nx, g.ny, g.nz, g.nx - g.ox, g.oy, g.oz);
+  r.s = g.s;
   g.each((x, y, z, m) => r.set(g.nx - 1 - x, y, z, m));
   return r;
 };
@@ -291,6 +301,174 @@ export function fighterGrids() {
   const foot = make(3, 3, 6, 1.5, 1.5, 2, (x, y, z) =>
     y === 0 ? M.INK : y === 1 ? (z <= 4 ? M.BONE : 0) : x === 1 && z >= 1 && z <= 2 ? M.INK : 0,
   );
+  return {
+    pelvis,
+    torso,
+    head,
+    uarmL: uarm,
+    uarmR: mirror(uarm),
+    farmL: farm,
+    farmR: mirror(farm),
+    thighL: thigh,
+    thighR: mirror(thigh),
+    shinL: shin,
+    shinR: mirror(shin),
+    footL: foot,
+    footR: mirror(foot),
+  };
+}
+
+// ---- The fighter's mature look: the same parts drawn finer, with adult proportions. Drawing only: the simulation keeps fighterGrids.
+// Each part is carved from cubes a third the usual size, measured in metres in the part's own frame (joint at 0, limbs hang along -y).
+export const FINE = V / 3;
+export const SHOULDER = 0.29; // where the mature look draws each shoulder, out from the middle (the simulation's joint is at 0.47)
+const mix = (a, b, t) => a + (b - a) * Math.min(1, Math.max(0, t));
+// inside a rounded box (p 2 is a ball, higher is squarer)
+const blob = (x, y, z, hx, hy, hz, p = 2.6) =>
+  Math.abs(x / hx) ** p + Math.abs(y / hy) ** p + Math.abs(z / hz) ** p <= 1;
+// inside a rounded cross-section
+const ring = (x, z, hx, hz, p = 2.6) => Math.abs(x / hx) ** p + Math.abs(z / hz) ** p <= 1;
+function carve(hx, y0, y1, z0, z1, fn) {
+  // hx is half the width; keep it an odd number of half cubes so a column sits on the middle line
+  const s = FINE,
+    nx = Math.round((2 * hx) / s),
+    ny = Math.round((y1 - y0) / s),
+    nz = Math.round((z1 - z0) / s),
+    g = new Grid(nx, ny, nz, nx / 2, -y0 / s, -z0 / s);
+  g.s = s;
+  for (let z = 0; z < nz; z++)
+    for (let y = 0; y < ny; y++)
+      for (let x = 0; x < nx; x++) {
+        const m = fn((x + 0.5 - nx / 2) * s, y0 + (y + 0.5) * s, z0 + (z + 0.5) * s);
+        if (m) g.set(x, y, z, m);
+      }
+  return g;
+}
+
+export function matureGrids() {
+  const s = FINE;
+  // hips: narrow where the waist sits, widest across the hip joints, a belt, plates over the sides
+  const pelvis = carve(0.255, -0.21, 0.21, -0.15, 0.15, (x, y, z) => {
+    const ax = Math.abs(x);
+    if (Math.hypot(ax - 0.15, y + 0.06, z) < 0.07) return M.FRAME_L;
+    if (y > 0.19 || y < -0.17) return 0;
+    const w = y > 0.06 ? mix(0.16, 0.13, (y - 0.06) / 0.13) : y > -0.07 ? 0.19 : mix(0.19, 0.09, (-0.07 - y) / 0.1),
+      d = y > -0.07 ? 0.11 : mix(0.11, 0.08, (-0.07 - y) / 0.1);
+    if (!ring(x, z, w, d)) return 0;
+    if (y > 0.07 && y < 0.1) return M.SHELL_D;
+    if (ax > w - 0.055 && y < 0.07 && y > -0.12) return M.SHELL;
+    if (ax < 0.075 && y < -0.03) return M.FRAME;
+    return y > 0.1 ? M.FRAME : z < -0.05 ? M.SHELL : M.SHELL_D;
+  });
+  // chest: a slim waist widening to the ribs, a plated chest, shoulders sloping up to a neck.
+  // The arms are drawn from SHOULDER, not from the joints the simulation uses (see bendArm in view.js).
+  const torso = carve(0.345, -0.03, 0.78, -0.18, 0.21, (x, y, z) => {
+    const ax = Math.abs(x);
+    if (Math.hypot(ax - SHOULDER, y - 0.56, z) < 0.065) return M.FRAME_L;
+    if (y > 0.6 && y < 0.78 && Math.hypot(x, z + 0.01) < 0.046) return M.FRAME;
+    if (y > 0.71) return 0;
+    const w =
+        y < 0.08
+          ? 0.14
+          : y < 0.3
+            ? mix(0.14, 0.2, (y - 0.08) / 0.22)
+            : y < 0.5
+              ? mix(0.2, 0.222, (y - 0.3) / 0.2)
+              : y < 0.6
+                ? mix(0.222, 0.27, (y - 0.5) / 0.1)
+                : mix(0.27, 0.08, (y - 0.6) / 0.11),
+      d =
+        y < 0.08
+          ? 0.1
+          : y < 0.32
+            ? mix(0.1, 0.13, (y - 0.08) / 0.24)
+            : y < 0.5
+              ? 0.135
+              : mix(0.135, 0.075, (y - 0.5) / 0.21),
+      zc = y > 0.25 ? 0.015 : 0,
+      f = (z - zc) / d;
+    if (!ring(x, z - zc, w, d)) return 0;
+    // the slope from the neck to the shoulders: a plate on top
+    if (y > 0.6) return ax > 0.07 ? M.SHELL : M.SHELL_D;
+    // chest plate, split down the middle by a thin line of light
+    if (f > 0.3 && y > 0.31 && y < 0.58) return ax < s / 2 && y > 0.36 && y < 0.54 ? M.SEAM : M.SHELL;
+    if (f > 0.3 && y > 0.29 && y < 0.31 + s) return M.SHELL_D;
+    // stomach: plates in bands over the dark frame
+    if (f > 0.45 && y < 0.29 && ax < 0.11) return ((y + 0.02) / 0.075) % 1 < 0.68 ? M.SHELL : M.FRAME;
+    // back plate with a spine line
+    if (f < -0.35 && y > 0.22) return ax < s / 2 ? M.SHELL_D : M.SHELL;
+    if (y > 0.18) return M.SHELL_D;
+    return f < -0.3 ? M.SHELL_D : M.FRAME;
+  });
+  // head: small, a rounded skull over a narrower jaw, a dark visor band where the eye line shows
+  const head = carve(0.105, -0.06, 0.39, -0.15, 0.18, (x, y, z) => {
+    const ax = Math.abs(x);
+    if (y < 0.09) return Math.hypot(x, z + 0.01) < 0.048 ? M.FRAME : 0;
+    const skull = blob(x, y - 0.225, z + 0.005, 0.092, 0.13, 0.118),
+      jaw = y < 0.2 && blob(x, y - 0.15, z - 0.012, mix(0.058, 0.085, (y - 0.08) / 0.11), 0.075, 0.095);
+    if (!skull && !jaw) return 0;
+    // the face is one dark visor plate, framed by the helmet; the sensor line (the eye, drawn by the view) sits in it
+    if (z > 0.02 && y > 0.115 && y < 0.268 && ax < 0.066) return M.FRAME;
+    if (y < 0.13) return M.SHELL_D;
+    if (z < -0.07 && y < 0.25) return M.SHELL_D;
+    return M.SHELL;
+  });
+  // upper arm (left; +x is outward): a shoulder cap over the joint, an arm that thins to the elbow
+  const uarm = carve(0.135, -0.51, 0.12, -0.135, 0.135, (x, y, z) => {
+    if (Math.hypot(x, y + 0.47, z) < 0.05) return M.FRAME_L;
+    if (blob(x - 0.015, y + 0.03, z, 0.105, 0.115, 0.1)) return y > -0.08 || x > 0.02 ? M.SHELL : M.FRAME;
+    if (y > 0 || y < -0.47) return 0;
+    const t = -y / 0.47;
+    if (!ring(x, z, mix(0.076, 0.056, t), mix(0.08, 0.058, t))) return 0;
+    return x > -0.015 || z > 0.03 ? M.SHELL : M.SHELL_D;
+  });
+  // forearm (left): thicker below the elbow, a plate along the back, a closed hand around the grip
+  const farm = carve(0.105, -0.69, 0.06, -0.105, 0.105, (x, y, z) => {
+    if (y < -0.525) {
+      if (!blob(x, y + 0.6, z - 0.005, 0.048, 0.075, 0.062, 3.2)) return 0;
+      if (x > 0.025) return M.SHELL_D;
+      return z > 0.02 && Math.floor((y + 0.6) / s) % 2 ? M.FRAME_L : M.FRAME;
+    }
+    if (y < -0.49) return Math.hypot(x, z) < 0.038 ? M.FRAME_L : 0;
+    if (y > 0.035) return 0;
+    const t = Math.max(0, -y / 0.49),
+      bulge = Math.sin(Math.PI * Math.min(1, t * 2.2 + 0.1)) * 0.014;
+    if (!ring(x, z, mix(0.058, 0.042, t) + bulge, mix(0.064, 0.045, t) + bulge)) return 0;
+    if (x > 0.02) return Math.abs(z) < s / 2 && t > 0.15 && t < 0.85 ? M.SEAM : M.SHELL;
+    return z > 0.03 ? M.SHELL_D : M.FRAME_L;
+  });
+  // thigh: strong at the hip, slimmer at the knee, a plate over the front
+  const thigh = carve(0.105, -0.51, 0.06, -0.12, 0.12, (x, y, z) => {
+    if (Math.hypot(x, y + 0.47, z) < 0.052) return M.FRAME_L;
+    if (y > 0.05 || y < -0.47) return 0;
+    const t = Math.max(0, -y / 0.47),
+      zc = mix(0.012, 0, t);
+    if (!ring(x, z - zc, mix(0.1, 0.066, t), mix(0.106, 0.07, t))) return 0;
+    // plated outside and front; the inner side, toward the other leg, is bare frame
+    if (x < -0.035 && z - zc < 0.03) return M.FRAME;
+    return x > 0.075 && t > 0.1 && t < 0.8 ? M.SHELL_D : M.SHELL;
+  });
+  // shin: a guard down the front, the calf fuller behind, narrowing to the ankle
+  const shin = carve(0.075, -0.51, 0.06, -0.105, 0.105, (x, y, z) => {
+    if (y > 0.03 || y < -0.49) return 0;
+    const t = Math.max(0, -y / 0.49),
+      back = 0.048 + 0.034 * Math.sin(Math.PI * Math.min(1, t * 1.6)),
+      front = mix(0.062, 0.046, t);
+    if (!ring(x, z < 0 ? z * (front / back) : z, mix(0.064, 0.045, t), front)) return 0;
+    if (z > 0.01) return t < 0.12 ? M.SHELL_D : Math.abs(x) < s / 2 && t > 0.25 && t < 0.8 ? M.SEAM : M.SHELL;
+    return x < -0.02 ? M.FRAME : M.SHELL_D;
+  });
+  // foot: low and long enough to stand on, a dark sole, a toe cap; the ankle joint above
+  const foot = carve(0.075, -0.135, 0.045, -0.12, 0.3, (x, y, z) => {
+    if (Math.hypot(x, y, z) < 0.042) return M.FRAME_L;
+    if (z < -0.09 || z > 0.27) return 0;
+    const top = z < 0.04 ? -0.015 : mix(-0.015, -0.09, (z - 0.04) / 0.23),
+      w = z < 0 ? 0.045 : z < 0.17 ? mix(0.045, 0.058, z / 0.17) : mix(0.058, 0.044, (z - 0.17) / 0.1);
+    if (y > top || Math.abs(x) > w) return 0;
+    if (z < -0.06 && y > -0.05) return 0;
+    if (y < -0.11) return M.FRAME;
+    return z > 0.18 ? M.SHELL_D : M.SHELL;
+  });
   return {
     pelvis,
     torso,

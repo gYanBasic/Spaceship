@@ -248,6 +248,10 @@ async function start() {
     if (e.code === 'KeyX') equip(guns[(guns.indexOf(sim.arm) + 1) % guns.length]);
     if (e.code === 'KeyR') reset();
     if (e.code === 'KeyT') respawn();
+    if (e.code === 'KeyL') {
+      view.look = view.look === 'mature' ? 'classic' : 'mature';
+      say(view.look === 'mature' ? 'Fighter drawn finer, adult build' : 'Fighter drawn in its classic cubes');
+    }
     if (e.code === 'KeyP' && !NET) paused = !paused;
     if (e.code === 'Tab') {
       e.preventDefault();

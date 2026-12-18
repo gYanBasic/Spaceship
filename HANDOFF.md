@@ -46,7 +46,7 @@ Treat these as standing decisions.
 
 ## Controls
 
-WASD move, mouse aim, 1/2/3/4 or X weapon, left click attack (hold to repeat), right click block (not the gun), Q thrust (sword) or leap slam (mallet), E loaded move (bash, crushing blow, beam) or, with mines, set them all off, F stroke direction (auto, sideways, downward), Space dodge, Shift slow motion, T new monster, R reset, P pause, Tab tuning panel, wheel zoom.
+WASD move, mouse aim, 1/2/3/4 or X weapon, left click attack (hold to repeat), right click block (not the gun), Q thrust (sword) or leap slam (mallet), E loaded move (bash, crushing blow, beam) or, with mines, set them all off, F stroke direction (auto, sideways, downward), Space dodge, Shift slow motion, T new monster, R reset, P pause, L fighter look (mature or classic), Tab tuning panel, wheel zoom.
 
 ## Where things are
 
@@ -62,6 +62,7 @@ WASD move, mouse aim, 1/2/3/4 or X weapon, left click attack (hold to repeat), r
 | `src/monster.js` | The giant: balance, limbs, attacks (`strike`, `stepMonster`), decisions (`choose`), side guard, getting up |
 | `src/gait.js`, `src/ragdoll.js`, `src/voxels.js` | Walking, limp joints, cube shapes |
 | `src/view.js`, `src/plasma.js`, `src/sound.js` | Drawing, fire and shield, sound. They only react to events from the simulation |
+| `matureGrids` in `src/voxels.js`, `shape` and `bendArm` in `src/view.js` | The fighter's mature look (key L, the default): finer drawing-only shapes and narrower drawn shoulders. The simulation never sees them, so `same` is unchanged |
 | `src/main.js`, `src/page.html` | Input, target lock, text lines, panels, freeze on impact; in a shared game, sends input and draws the mirror |
 | `src/drive.js` | `Driver`: one player's keys and mouse turned into orders for their fighter. The page and the host both use it, so they decide alike |
 | `src/net.js` | A shared game: `encodeState` (host: state to bytes, only what each player lacks, kept in a `Seen`), `readIntent`, and `Mirror` (page: a stand-in for the simulation that the view draws) |
@@ -157,6 +158,7 @@ node tools/out/trial.mjs slam tail '{"force":0.2}'
 
 ## Latest changes
 
+- Side experiment (18 December 2026): a **mature look** for the fighter, drawing only (key L; default mature). `node tools/check.mjs film-look` (with `LOOK=classic` or `LOOK=mature`) films matched shots. `same` is unchanged. The robots still use the classic fighter shape.
 - Newest (18 December 2026): **two players** (Alpha 0.1, step 1). The simulation holds a crew of fighters. `tools/host.mjs` runs the fight in Node and serves the page; each player's page sends input and draws what the host sends. Pieces of a robot that lose cubes to a laser or mine are now redrawn (they kept their old cubes before). Git set up here (local only, no remote).
 - Before that, the same day: sticky mines, the fourth weapon (`src/mines.js`, key 4). Robot debris now flies off rust coloured, not violet.
 - Before that, the same day: small zombie robots (`src/zombies.js`); Q is now thrust for the sword and leap slam only for the mallet; the gun has no block and no Q; fire, plasma and laser are red with a white core; arms follow smoothly (elbow memory in `knee`, `follow` in `src/math.js`, a fixed wrist lead in over strokes), so the overhead mallet no longer twists the hands. The thrust lines up on the nearest body ahead (`lineUp`), so it no longer passes between the giant's legs.
