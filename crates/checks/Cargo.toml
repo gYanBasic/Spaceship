@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 sim = { path = "../sim" }
+serde_json.workspace = true

@@ -32,6 +32,9 @@ mod top;
 mod conduits;
 mod rooms;
 mod systems;
+// the shared game
+mod net;
+mod netsize;
 
 type Check = fn() -> Result<(), String>;
 
@@ -88,6 +91,8 @@ const CHECKS: &[(&str, Check, &str)] = &[
         rooms::run,
         "the ship: starts, the way through doors, walls, locks, weapons on machines, step time",
     ),
+    ("net", net::run, "a shared game encoded every 4 steps and read back into a mirror"),
+    ("netsize", netsize::run, "where a shared game's bytes go"),
 ];
 
 fn main() {
