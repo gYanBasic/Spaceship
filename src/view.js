@@ -142,9 +142,8 @@ export class View {
     this.makeOutline();
     this.meshes = new Map();
     this.makeGround();
-    this.weapon = new Weapon(this.scene, this.uni);
-    this.shield = new Shield(this.scene);
-    this.arms = new Arms(this.scene);
+    this.kits = [];
+    this.kit(0);
     this.fx = new Flares(this.scene);
     this.makeBits();
     this.makeMarks();
@@ -308,6 +307,37 @@ export class View {
         }
     }
   }
+  // What one fighter carries: sword, shield, other weapons and their shots, and the eye. Only the first lights the world with its blade.
+  kit(i) {
+    if (!this.kits[i]) {
+      const uni = i
+          ? {
+              uTime: this.uni.uTime,
+              uA: { value: new THREE.Vector3() },
+              uB: { value: new THREE.Vector3() },
+              uGlow: { value: 0 },
+            }
+          : this.uni,
+        eye = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xfffdf0 }));
+      this.scene.add(eye);
+      this.kits[i] = {
+        weapon: new Weapon(this.scene, uni),
+        shield: new Shield(this.scene),
+        arms: new Arms(this.scene),
+        eye,
+      };
+    }
+    return this.kits[i];
+  }
+  get weapon() {
+    return this.kits[0].weapon;
+  }
+  get shield() {
+    return this.kits[0].shield;
+  }
+  get arms() {
+    return this.kits[0].arms;
+  }
   makeBits() {
     this.MAXB = 900;
     this.bits = [];
@@ -322,9 +352,7 @@ export class View {
     this.scene.add(m);
   }
   makeMarks() {
-    const box = new THREE.BoxGeometry(1, 1, 1); // the fighter's eye: where it looks, and when it notices
-    this.eye = new THREE.Mesh(box, new THREE.MeshBasicMaterial({ color: 0xfffdf0 }));
-    this.scene.add(this.eye);
+    const box = new THREE.BoxGeometry(1, 1, 1); // a fighter's eye (in its kit): where it looks, and when it notices
     this.zeyes = [];
     this.zbox = box; // each robot's one eye: sickly yellow-green, and it never holds steady
   }
@@ -364,7 +392,19 @@ export class View {
       kick = k => {
         this.shake = Math.max(this.shake, k);
       };
-    this.arms.react(e, fx, this);
+    const k = this.kits[this.slot(e.who)] || this.kits[0];
+    const view = this;
+    k.arms.react(e, fx, {
+      shield: k.shield,
+      get shake() {
+        return view.shake;
+      },
+      set shake(v) {
+        view.shake = v;
+      },
+      dust: (...a) => this.dust(...a),
+      chips: (...a) => this.chips(...a),
+    });
     if (e.type === 'melt')
       for (const p of e.pts) {
         if (Math.random() > 34 / e.pts.length) continue;
@@ -402,7 +442,7 @@ export class View {
       fx.puff(e.p, 1, 0.25);
     }
     if (e.type === 'block' || e.type === 'bash') {
-      this.shield.ripple();
+      k.shield.ripple();
       fx.ring(e.p, e.n, e.type === 'bash' ? 1.5 : 1, 0x9af4ff);
       for (let i = 0; i < 14; i++)
         fx.spark(
@@ -422,7 +462,7 @@ export class View {
     }
     if (e.type === 'topple') kick(0.35);
     if (e.type === 'loaded') {
-      this.shield.ripple();
+      k.shield.ripple();
       fx.ring(e.p, e.n, 1.1, 0x9af4ff);
     }
     if (e.type === 'shove') {
@@ -488,6 +528,27 @@ export class View {
     }
   }
 
+  // The kit that draws fighter i: the one you play always uses the first, which lights the world.
+  slot(i) {
+    i = i || 0;
+    const me = this.me || 0;
+    return i === me ? 0 : i < me ? i + 1 : i;
+  }
+  hide(k) {
+    k.eye.visible = false;
+    k.weapon.group.visible = k.weapon.wake.visible = k.weapon.fire.visible = false;
+    k.shield.mesh.visible = false;
+    for (const m of [
+      k.arms.mallet,
+      k.arms.gun,
+      k.arms.launcher,
+      k.arms.ball,
+      k.arms.beam,
+      ...k.arms.pool,
+      ...k.arms.mines,
+    ])
+      m.visible = false;
+  }
   resize() {
     const w = innerWidth,
       h = innerHeight;
@@ -503,8 +564,10 @@ export class View {
     }
     this.meshes.clear();
     this.bits.length = 0;
-    this.weapon.clear();
-    this.arms.clear();
+    for (const k of this.kits) {
+      k.weapon.clear();
+      k.arms.clear();
+    }
     this.fx.clear();
   }
 
@@ -545,11 +608,35 @@ export class View {
       m.quaternion.slerpQuaternions(p.pq, p.q, a);
     }
     this.outline(this.marked === 'M' ? sim.M.alive && 'M' : this.marked);
-    const S = sim.S,
-      F = sim.F;
-    this.power = this.weapon.draw(sim, a, dt, now, this.cam);
-    this.shield.draw(sim, a, dt, now);
-    this.arms.draw(sim, a, dt, now, this.fx);
+    // each fighter's kit, drawn as if it were the only one: its own weapon, its own shots. The one you play comes first.
+    const F = sim.F,
+      crew = sim.crew || [{ i: 0, F, S: sim.S }];
+    this.me = F.i || 0;
+    crew.forEach(c => {
+      const k = this.kit(this.slot(c.i)),
+        own = Object.create(sim);
+      own.F = c.F;
+      own.S = c.S;
+      own.arm = c.F.arm;
+      own.bolts = sim.bolts.filter(b => (b.by || 0) === c.i);
+      own.mines = sim.mines.filter(m => (m.by || 0) === c.i);
+      const power = k.weapon.draw(own, a, dt, now, this.cam);
+      if (c.F === F) this.power = power;
+      k.shield.draw(own, a, dt, now);
+      k.arms.draw(own, a, dt, now, this.fx);
+      const H = this.meshes.get(c.F.parts.head),
+        alert = c.F.threat ? 1 : 0;
+      k.eye.visible = !!H;
+      if (H) {
+        k.eye.quaternion.copy(H.quaternion);
+        k.eye.scale.set(V * (alert ? 3.2 : 1.1), V * (alert ? 0.75 : 0.5), V * 0.5);
+        k.eye.position
+          .set(0, V * 3.5, V * 2.85)
+          .applyQuaternion(H.quaternion)
+          .add(H.position);
+      }
+    });
+    for (let i = crew.length; i < this.kits.length; i++) this.hide(this.kits[i]);
     this.fx.draw(dt, this.cam);
     const M4 = new THREE.Matrix4(),
       SC = new THREE.Vector3();
@@ -594,18 +681,9 @@ export class View {
     this.bitMesh.count = k;
     this.bitMesh.instanceMatrix.needsUpdate = true;
     this.bitMesh.instanceColor.needsUpdate = true;
-    // eye
-    const H = this.meshes.get(F.parts.head),
-      alert = F.threat ? 1 : 0;
-    this.eye.quaternion.copy(H.quaternion);
-    this.eye.scale.set(V * (alert ? 3.2 : 1.1), V * (alert ? 0.75 : 0.5), V * 0.5);
-    this.eye.position
-      .set(0, V * 3.5, V * 2.85)
-      .applyQuaternion(H.quaternion)
-      .add(H.position);
     this.robotEyes(sim);
     // camera: high, tilted, following the fighter but leaning toward the monster
-    const m = sim.M.alive ? sim.M.pos : sim.M.body.p,
+    const m = sim.M.alive || !sim.M.body ? sim.M.pos : sim.M.body.p,
       gap = Math.hypot(F.pos.x - m.x, F.pos.z - m.z),
       want = P.copy(F.pos).lerp(m, gap < 12 ? 0.45 : Math.max(0, 0.45 - (gap - 12) * 0.1));
     want.y = 2.1 + F.air * 0.3;

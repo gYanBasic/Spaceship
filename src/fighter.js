@@ -242,7 +242,7 @@ export const FighterMixin = {
   // A tail lying on the ground, or an arm held out sideways: down. A leg, a body, anything standing: across.
   pickStroke() {
     const F = this.F,
-      way = this.cfg.stroke;
+      way = this.F.stroke || this.cfg.stroke; // each player can set their own
     if (way !== 'auto') return way === 'down';
     let p = F.mark;
     if (!p || !this.parts.has(p)) {

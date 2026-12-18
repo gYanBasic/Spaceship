@@ -42,7 +42,7 @@ await send('Runtime.enable');
 await send('Page.enable');
 await send('Emulation.setDeviceMetricsOverride', { width: 1600, height: 900, deviceScaleFactor: 1, mobile: false });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.__mute = true' }); // the test window is hidden: it must never be heard
-await send('Page.navigate', { url: pathToFileURL('index.html').href });
+await send('Page.navigate', { url: process.env.PAGE_URL || pathToFileURL('index.html').href }); // PAGE_URL: a page the host serves
 for (let i = 0; i < 100 && !(await run("document.body && document.body.classList.contains('ready')")); i++)
   await new Promise(r => setTimeout(r, 200));
 export { run, send };

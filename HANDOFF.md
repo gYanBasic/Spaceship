@@ -62,7 +62,12 @@ WASD move, mouse aim, 1/2/3/4 or X weapon, left click attack (hold to repeat), r
 | `src/monster.js` | The giant: balance, limbs, attacks (`strike`, `stepMonster`), decisions (`choose`), side guard, getting up |
 | `src/gait.js`, `src/ragdoll.js`, `src/voxels.js` | Walking, limp joints, cube shapes |
 | `src/view.js`, `src/plasma.js`, `src/sound.js` | Drawing, fire and shield, sound. They only react to events from the simulation |
-| `src/main.js`, `src/page.html` | Input, target lock, text lines, panels, freeze on impact |
+| `src/main.js`, `src/page.html` | Input, target lock, text lines, panels, freeze on impact; in a shared game, sends input and draws the mirror |
+| `src/drive.js` | `Driver`: one player's keys and mouse turned into orders for their fighter. The page and the host both use it, so they decide alike |
+| `src/net.js` | A shared game: `encodeState` (host: state to bytes, only what each player lacks, kept in a `Seen`), `readIntent`, and `Mirror` (page: a stand-in for the simulation that the view draws) |
+| `tools/host.mjs`, `tools/host-run.mjs` | The host of a shared game: serves the page, runs the one fight, sends it 30 times a second |
+
+Several fighters: `sim.crew` holds `{ i, F, S }` for each. Fighter code works on `this.F` and `this.S`, so the simulation binds each one in turn (`sim.bind(c)`) and ends each step bound to `sim.crew[sim.me]`. The giant and the robots hunt the nearest standing fighter (`foeOf`). Events, bolts, mines and blasts carry `who` or `by`: which fighter they belong to.
 
 `sim.js` runs at 120 steps per second with no graphics, so almost everything can be tested in Node. `fighter.js`, `monster.js` and `contact.js` are object mixins (commas between methods); `sim.js` is a class (no commas).
 
@@ -94,6 +99,10 @@ node tools/checks/film-strike.mjs         saves frames to tools/out/shots
 node tools/checks/film-arms.mjs           films the three weapons and their killing blows
 node tools/checks/film-robots.mjs         close-ups of each weapon against one robot, and the pack
 node tools/checks/film-mines.mjs          a mine on a robot, on the giant from behind, and three set off by E in front of a pack
+node tools/check.mjs same                 the same seeded fight with each weapon: compare with an earlier run to prove a change altered nothing
+node tools/check.mjs duo net netsize      two fighters; a shared game encoded and read back; where its bytes go
+node tools/host.mjs                       host a shared game at http://localhost:8080 (build first)
+node tools/netplay.mjs                    with a host running: a real page and a bot play together, with screenshots
 ```
 
 | Check | Answers | Last result |
@@ -112,6 +121,9 @@ node tools/checks/film-mines.mjs          a mine on a robot, on the giant from b
 | `thrust` | Does the sword thrust land, and which weapons have which skills? | 12/12 at 3, 4.5 and 6 m; gun has no Q and no block |
 | `robots` | Robot kills per minute for each weapon and skill, 6 robots | 16 to 23 a minute for attacks, thrust, slam, beam; bash 5 to 7 (sword) or about 20 (mallet); 0.5 ms a step |
 | `mines` | Which way the blast throws things, sticking, chains, E, the fighter's own safety, kill times | Robots thrown within 1 to 3 degrees of straight away from the blast, destroyed within about 1.2 m; giant pushed straight away (0 degrees), down from a mine on a leg or arm, not from one on the tail tip; own mine fells the fighter within 1 m, not at 1.8; giant killed in 20 to 28 s; about 22 robots a minute |
+| `same` | Seeded 30 s fight per weapon, printed as numbers | Unchanged by the crew refactor, the Driver and the shared game |
+| `duo` | Two fighters, 60 s | Sword and gun: 19 robots killed, 0.57 ms a step; the giant and robots split between the two |
+| `net` | Encode every 4 steps, read back into a mirror, compare | No mismatches in parts, places or cubes over six 40 s fights |
 | `pack` | Fighter standing still in a pack | Sword reflex blocks nearly every swipe; mallet about 4 falls a minute, gun 6 |
 
 Results vary a little between runs because the fights use random choices. For trials with changed settings, bundle and call directly, because npm on Windows mangles the JSON:
@@ -138,11 +150,15 @@ node tools/out/trial.mjs slam tail '{"force":0.2}'
 - `foe: 'none'` makes the monster passive, `foe: 'guard'` makes it only guard its sides.
 - The page starts with `mobs: 6` (`PLAY` in `src/main.js`) but `new Sim()` defaults to 0, so old checks are unchanged. Set `__demo.sim.cfg.mobs = 0` before `reset()` in page tests that need a quiet field.
 - The gun and the mine launcher are both held at the hip: `hip: true` in `ARMS`. Code that used to ask for the gun asks for `ARMS[arm].hip`.
+- **Two fighters:** never keep `this.F` across a call that may bind another fighter; use `sim.bind(c)` and bind back. A part's `fi` says whose it is.
+- **Shapes travel by `version`:** any code that changes a part's cubes must bump `part.version` (or call `refresh()`), or a shared game never sends the change and the page never redraws it.
+- The `same` baseline lives only in the scratchpad of the session that made it; rerun `same` before a change to get a fresh one.
 - Robot parts have `owner: 'Z'` and `p.z`; most giant-only code skips them with `!p.z`. Living robots are burned (`scorchMob`), not bored, by bolts, so bolts do not tunnel through their own holes.
 
 ## Latest changes
 
-- Newest (18 December 2026): sticky mines, the fourth weapon (`src/mines.js`, key 4). Robot debris now flies off rust coloured, not violet.
+- Newest (18 December 2026): **two players** (Alpha 0.1, step 1). The simulation holds a crew of fighters. `tools/host.mjs` runs the fight in Node and serves the page; each player's page sends input and draws what the host sends. Pieces of a robot that lose cubes to a laser or mine are now redrawn (they kept their old cubes before). Git set up here (local only, no remote).
+- Before that, the same day: sticky mines, the fourth weapon (`src/mines.js`, key 4). Robot debris now flies off rust coloured, not violet.
 - Before that, the same day: small zombie robots (`src/zombies.js`); Q is now thrust for the sword and leap slam only for the mallet; the gun has no block and no Q; fire, plasma and laser are red with a white core; arms follow smoothly (elbow memory in `knee`, `follow` in `src/math.js`, a fixed wrist lead in over strokes), so the overhead mallet no longer twists the hands. The thrust lines up on the nearest body ahead (`lineUp`), so it no longer passes between the giant's legs.
 - Before that: three weapons, blocking levels, monster health and killing blows. Pushing or leaning on a limb that is not attacking no longer counts as being hit; before that, a blocking fighter wore down their own guard and fell over.
 
@@ -154,6 +170,11 @@ Before that:
 
 ## Known limits
 
+- Shared game: about 150 to 230 KB/s to each player (30 messages a second; roughly 120 moving parts at 19 bytes each, plus a 1.4 KB JSON head). Fine on a home network; to cut it, send poses of whole bodies instead of every part, or fewer messages for still debris.
+- Shared game: the page draws between the last two messages it has, with no buffer, so a late message shows as a small jump.
+- Shared game: an empty player slot still has a fighter standing in the arena. The giant may go for it.
+- Shared game: slow motion, freeze on impact, pause and the tuning sliders are off; the host's settings rule.
+- A giant limb sometimes falls through the floor about 30 s into a fight with sticky mines (alone, too). Found by `duo`; not fixed.
 - Attacks are slower than before (1.2 a second, was 1.8). The user was offered a shorter hold if it feels slow.
 - A standing monster's tail tip is nearly impossible to hit: it whips away as the monster turns.
 - A fallen forearm is often missed when the body is in the way.
@@ -170,7 +191,8 @@ Before that:
 ## Open with the user
 
 - Feedback on the robots, thrust, colours and the mallet hand fix (opened for them on 18 December 2026), and on the sticky mines.
-- Whether to set up git here. Asked twice, no answer. Do not do it without a yes.
+- Git: local repository only. Do not create a remote (GitHub or other) without a yes.
+- The game is heading toward a ship ARPG; the design is in the Claude Docs doc "VoxelClash game design" (https://claude.ai/artifact/SGLx1JW2T23S9CU1BsC7Tr). Alpha 0.1 build order is there; step 1 (two players) is done, step 2 is rooms and the systems graph.
 
 ## Ideas mentioned, not requested
 

@@ -17,6 +17,10 @@ Open `index.html` with a double-click. One fighter, one giant and a pack of smal
 | T | new monster, any time |
 | Tab / R / P | tune / reset / pause |
 
+## Two players
+
+Build the page (`npm run -s build`), then start the host: `node tools/host.mjs`. Each player opens http://localhost:8080 (from another PC on the network, use this PC's address instead of localhost). The host runs the fight; each page only shows it and sends its player's keys and mouse. Weapon, F, T and R work per player or for everyone; slow motion, pause and tuning are off.
+
 The fighter has no health and cannot die. It can be knocked down or lose its sword, and gets both back by itself.
 
 The giant does have health, shown at the top. The last blow depends on the weapon: the sword cuts clean through, far past the tip of the blade; the mallet breaks what it hits into pieces; the laser burns a hole right through.

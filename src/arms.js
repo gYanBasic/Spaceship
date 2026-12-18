@@ -242,6 +242,7 @@ export const ArmsMixin = {
     this.apart(p);
   },
   apart(p) {
+    p.version++; // cubes are gone: draw it again (a robot's parts settle elsewhere, but must still be redrawn)
     if (p.z) return;
     if (p === this.M.body && p.rb) this.cleave();
     else if (this.parts.has(p)) this.settle(p, p.limb ? p.limb.name : p.role);
@@ -479,7 +480,13 @@ export const ArmsMixin = {
       { p, d } = this.muzzle(),
       to = this.gunAim().sub(p).normalize();
     if (to.dot(d) > 0.9) d.copy(to);
-    this.bolts.push({ p, v: d.clone().multiplyScalar(BOLT), t: 0, by: this.who });
+    this.bolts.push({
+      id: (this.boltN = (this.boltN || 0) + 1),
+      p,
+      v: d.clone().multiplyScalar(BOLT),
+      t: 0,
+      by: this.who,
+    });
     this.emit('shot', { p, d });
     this.S.rb.applyImpulse(d.clone().multiplyScalar(-26), true);
     if (F.air < 0.06) F.root.applyImpulse(d.setY(0).multiplyScalar(-55), true);

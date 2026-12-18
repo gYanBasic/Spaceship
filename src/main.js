@@ -2,6 +2,11 @@ import * as THREE from 'three';
 import { Sim, ready, DT, DEFAULTS } from './sim.js';
 import { View } from './view.js';
 import { Sound } from './sound.js';
+import { Driver, HIP, Q } from './drive.js';
+import { Mirror } from './net.js';
+
+// Served by the host (tools/host.mjs), the page joins a shared game: the host runs the fight and this page only shows it.
+const NET = !!window.VC_NET;
 
 const $ = s => document.querySelector(s),
   pct = v => Math.round(v * 100) + '%';
@@ -54,16 +59,16 @@ const SKILLS = [
     gun: { name: 'Laser gun', attack: 'Laser bolts', bash: 'Laser beam (hold to load)', dodge: 'Dodge' },
     mines: { name: 'Sticky mines', attack: 'Throw a mine', bash: 'Set them all off', dodge: 'Dodge' },
   },
-  Q = { sword: 'thrust', mallet: 'slam' },
-  HIP = { gun: true, mines: true },
   PLAY = { mobs: 6 }; // the page starts with a pack of small robots; the checks start without
 
 async function start() {
-  await ready();
-  const sim = new Sim(PLAY),
+  if (!NET) await ready();
+  const sim = NET ? new Mirror() : new Sim(PLAY),
+    drive = new Driver(),
     view = new View($('#c')),
     snd = new Sound(),
     keys = new Set();
+  if (NET) document.body.classList.add('net');
   let acc = 0,
     last = performance.now(),
     scale = 1,
@@ -83,6 +88,7 @@ async function start() {
     row.innerHTML = `<span>${label}</span><output></output><input type="range" min="${a}" max="${b}" step="${st}">`;
     const inp = row.querySelector('input'),
       out = row.querySelector('output');
+    inp.disabled = NET; // the host's settings rule a shared game
     rows[k] = v => {
       inp.value = v;
       out.textContent = fmt(+v);
@@ -108,22 +114,25 @@ async function start() {
     tabs[k] = b;
   }
   const guns = Object.keys(KIT),
+    strokeNow = () => (sim.F && sim.F.stroke) || sim.cfg.stroke,
     labels = () => {
+      const arm = sim.arm || 'sword';
       for (const [k, key] of SKILLS) {
         const d = $(`.skill[data-k=${k}]`),
           way =
-            k === 'attack' && !HIP[sim.arm]
-              ? { auto: '', across: ', sideways', down: ', downward' }[sim.cfg.stroke]
-              : null;
-        d.hidden = !KIT[sim.arm][k];
-        d.innerHTML = `<kbd>${key}</kbd>${KIT[sim.arm][k] || ''}${way === null ? '' : way + ' <kbd>F</kbd>'}`;
+            k === 'attack' && !HIP[arm] ? { auto: '', across: ', sideways', down: ', downward' }[strokeNow()] : null;
+        d.hidden = !KIT[arm][k];
+        d.innerHTML = `<kbd>${key}</kbd>${KIT[arm][k] || ''}${way === null ? '' : way + ' <kbd>F</kbd>'}`;
       }
-      for (const b of $('#arms').children) b.setAttribute('aria-pressed', b.dataset.k === sim.arm);
+      for (const b of $('#arms').children) b.setAttribute('aria-pressed', b.dataset.k === arm);
+      shownArm = arm + strokeNow();
     },
     equip = k => {
+      if (NET) return send({ t: 'cmd', k: 'equip', v: k });
       sim.equip(k);
       labels();
     };
+  let shownArm = '';
   guns.forEach((k, i) => {
     const b = document.createElement('button');
     b.dataset.k = k;
@@ -146,10 +155,12 @@ async function start() {
       if (d) d.classList.toggle('on', on);
     },
     setFoe = k => {
+      if (NET) send({ t: 'cmd', k: 'foe', v: k });
       sim.cfg.foe = k;
       for (const n in tabs) tabs[n].setAttribute('aria-pressed', n === k);
     };
   function reset() {
+    if (NET) return send({ t: 'cmd', k: 'reset' });
     sim.reset();
     view.clear();
     $('#story').replaceChildren();
@@ -158,6 +169,7 @@ async function start() {
     hold = 0;
   }
   const respawn = () => {
+    if (NET) return send({ t: 'cmd', k: 'respawn' });
     sim.respawnMonster();
     $('#story').replaceChildren();
   };
@@ -200,7 +212,9 @@ async function start() {
     rmb = false;
   const stroke = () => {
     const all = ['auto', 'across', 'down'],
-      k = (sim.cfg.stroke = all[(all.indexOf(sim.cfg.stroke) + 1) % 3]);
+      k = all[(all.indexOf(strokeNow()) + 1) % 3];
+    if (NET) send({ t: 'cmd', k: 'stroke', v: k });
+    else sim.cfg.stroke = k;
     labels();
     say({ auto: 'Picks the swing by itself', across: 'Always swings sideways', down: 'Always swings downward' }[k]);
   };
@@ -211,7 +225,8 @@ async function start() {
       lock = hover;
       lockEnd = sim.time + 0.25;
     }
-    sim.use(skill);
+    if (NET) send({ t: 'press', k, rmb });
+    else drive.press(sim, k, rmb);
     lit(k, true);
     setTimeout(() => lit(k, false), 160);
   };
@@ -227,16 +242,13 @@ async function start() {
       use('dodge');
     }
     if (e.code === 'KeyQ') use('q');
-    if (e.code === 'KeyE') {
-      wantBash = sim.arm !== 'mines';
-      use('bash');
-    }
+    if (e.code === 'KeyE') use('bash');
     if (e.code === 'KeyF') stroke();
     if (/^Digit[1-4]$/.test(e.code)) equip(guns[e.code[5] - 1]);
     if (e.code === 'KeyX') equip(guns[(guns.indexOf(sim.arm) + 1) % guns.length]);
     if (e.code === 'KeyR') reset();
     if (e.code === 'KeyT') respawn();
-    if (e.code === 'KeyP') paused = !paused;
+    if (e.code === 'KeyP' && !NET) paused = !paused;
     if (e.code === 'Tab') {
       e.preventDefault();
       $('#tune').click();
@@ -255,7 +267,6 @@ async function start() {
     snd.wake();
     if (e.button === 0) {
       lmb = true;
-      wantBash = rmb && sim.arm === 'sword';
       use('attack');
     }
     if (e.button === 2) {
@@ -279,8 +290,7 @@ async function start() {
     { passive: true },
   );
   // The part of the monster under the mouse. Attacking locks onto it: the blow follows that part even if the mouse slides off.
-  let wantBash = false,
-    hover = null,
+  let hover = null,
     lock = null,
     lockEnd = 0;
   const inv = new THREE.Quaternion(),
@@ -315,13 +325,12 @@ async function start() {
     }
     at = null;
     if (best) {
-      const h = sim.cast(ray.ray.origin, ray.ray.direction, 90);
+      const h = sim.cast && sim.cast(ray.ray.origin, ray.ray.direction, 90); // the mirror has no physics: the middle of the part will do
       at =
         h && (best.z ? h.part.z === best.z : h.part.owner === 'M') ? h.p : best.world(new THREE.Vector3(...best.b.mid));
     }
     return best;
   }
-  const spot = p => sim.spotOn(p);
   const marked = () => {
       const p = lock || hover;
       return p && (p.z || (p.limb && p.world(new THREE.Vector3(...p.b.mid)).y < 3.4) ? p : sim.M.body);
@@ -346,20 +355,29 @@ async function start() {
         if (!live(lock)) lock = lock.z || !sim.M.alive ? null : sim.M.body;
       } else lock = null;
       hover = h;
-      const on = sim.arm === 'gun' ? hover : lock || hover;
-      if (on) aim.copy(sim.arm === 'gun' ? at : spot(on));
     } else hover = lock = null;
-    const t = lock || hover;
+    const t = lock || hover,
+      on = sim.arm === 'gun' ? hover : t;
     view.marked = t ? t.z || 'M' : null;
-    const held = keys.has('KeyE') || (lmb && rmb && sim.arm === 'sword');
-    sim.steer(wish, aim, rmb, held, marked(), HIP[sim.arm] && hover && at ? at.clone() : null);
-    if (held && wantBash && !sim.F.queued) {
-      if (sim.F.mode === 'guard') sim.use('bash');
-      if (sim.F.mode === 'brace' || sim.F.mode === 'charge') wantBash = false;
-    } else if (!held) wantBash = false;
+    const held = keys.has('KeyE') || (lmb && rmb && sim.arm === 'sword'),
+      mark = marked();
+    if (NET) {
+      const v = x => x && [x.x, x.y, x.z],
+        id = p => (p ? p.id : 0);
+      send({
+        t: 'in',
+        wish: v(wish),
+        aim: v(aim),
+        at: v(at),
+        on: id(on),
+        mark: id(mark),
+        hover: id(hover),
+        rmb,
+        lmb,
+        held,
+      });
+    } else drive.steer(sim, { wish, aim, on, at, mark, hover, rmb, lmb, held });
     lit('bash', held);
-    if (lmb && !rmb && !sim.F.queued && (sim.F.mode === 'recover' || (HIP[sim.arm] && sim.F.mode === 'guard')))
-      sim.use('attack');
   }
 
   // ---- one line of plain words for each thing the two machines decide or suffer
@@ -441,6 +459,7 @@ async function start() {
   };
 
   function tick(real) {
+    if (NET) return show(real);
     if (!manual) steer();
     const F = sim.F,
       close = (F.coming && F.coming.t < 0.14 && F.pos.distanceTo(sim.M.pos) < 8) || F.contact > 0 || F.sh.hit > 0.2;
@@ -472,6 +491,51 @@ async function start() {
     }
     snd.hum(view.power || 0, sim.cfg.heat, scale);
     view.draw(sim, acc / DT, dt, real);
+    life(real);
+  }
+  // ---- a shared game: send what this player wants, draw what the host sends back
+  let sock = null,
+    got = 0,
+    gap = 4 * DT;
+  const send = o => {
+    if (sock && sock.readyState === 1) sock.send(JSON.stringify(o));
+  };
+  function connect() {
+    sock = new WebSocket(`ws://${location.host}`);
+    sock.binaryType = 'arraybuffer';
+    sock.onmessage = m => {
+      if (typeof m.data === 'string') {
+        const o = JSON.parse(m.data);
+        if (o.say) say(o.say);
+        return;
+      }
+      const now = performance.now();
+      if (sim.ready) gap += (Math.min(0.2, (now - got) / 1000) - gap) * 0.1;
+      got = now;
+      sim.apply(m.data);
+    };
+    sock.onclose = () => {
+      say('Lost the host, trying again');
+      setTimeout(connect, 1000);
+    };
+  }
+  function show(real) {
+    if (!sim.ready) return;
+    steer();
+    if (sim.arm + strokeNow() !== shownArm) labels();
+    const a = Math.min(1, (performance.now() - got) / 1000 / gap);
+    sim.at(a);
+    for (const e of sim.events) {
+      view.react(e);
+      story(e);
+      snd.play(e, 1);
+    }
+    sim.events.length = 0;
+    snd.hum(view.power || 0, sim.cfg.heat, 1);
+    view.draw(sim, a, real, real);
+    life(real);
+  }
+  function life(real) {
     const m = sim.M,
       hp = Math.max(0, m.hp / m.full);
     shown = hp > shown ? hp : shown + (hp - shown) * Math.min(1, real * 3);
@@ -479,6 +543,7 @@ async function start() {
     $('#life i').style.transform = `scaleX(${shown})`;
     $('#life').classList.toggle('off', !m.alive && shown < 0.01);
   }
+  if (NET) connect();
   window.__demo = {
     sim,
     view,
