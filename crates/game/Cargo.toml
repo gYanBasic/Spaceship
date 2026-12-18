@@ -5,8 +5,10 @@ edition.workspace = true
 
 [dependencies]
 sim = { path = "../sim" }
-bevy.workspace = true
+bevy = { workspace = true, features = ["bluenoise_texture"] }
 bevy_egui.workspace = true
+# half floats for the environment cube
+half = "2"
 
 [features]
 # for fast dev rebuilds: cargo run -p game --features dev

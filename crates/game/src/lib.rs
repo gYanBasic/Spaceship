@@ -2,3 +2,4 @@
 pub mod hall;
 pub mod sound;
 pub mod voxels;
+pub mod viewer;

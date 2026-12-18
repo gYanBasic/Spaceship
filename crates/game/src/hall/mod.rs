@@ -1,0 +1,612 @@
+//! Drawing the great hall and the deep room (src/hallview.js, src/deepview.js) with Bevy's real lighting: smooth forms
+//! with soft gradients and plating in one direction, satin metal that mirrors the hall (screen-space reflections over
+//! an environment map), lights that glow (emissive colours brighter than white, and bloom), haze that is dusky low and
+//! bright high, light shafts from the roof's opening through real volumetric fog, shadows and ambient occlusion. A
+//! look test after reference #49; nothing here touches the simulation.
+
+pub mod deep;
+pub mod env;
+pub mod haze;
+pub mod shapes;
+
+use bevy::{
+    asset::embedded_asset,
+    camera::visibility::RenderLayers,
+    light::{CascadeShadowConfigBuilder, FogVolume, NotShadowCaster, VolumetricLight},
+    material::OpaqueRendererMethod,
+    pbr::{ExtendedMaterial, MaterialExtension},
+    prelude::*,
+    render::render_resource::{AsBindGroup, ShaderType},
+    shader::ShaderRef,
+};
+use shapes::{Batch, Shapes};
+use sim::places::hall::{self, Kind, Shape};
+use std::collections::BTreeMap;
+
+/// The hall's colours (src/hallview.js HALL_LOOK): sRGB, or linear and brighter than white for lights.
+pub mod look {
+    /// three.js's ACES lifts its input by exposure / 0.6 before the curve (the JS used exposure 0.92); Bevy's fitted
+    /// ACES is the same curve without the lift, so the lift goes into the exposure, and into the haze, which is drawn
+    /// after exposure is applied
+    pub const LIFT: f32 = 0.92 / 0.6;
+    /// three.js light intensities times 1000 are Bevy's lux and candela at EV100 9.7 (exposure 1/1000), less the lift
+    pub const EV100: f32 = 9.7 - 0.6165;
+    /// fog and sky: pale lavender-white, as in #49
+    pub const HAZE: u32 = 0xb9b5c8;
+    pub const DENSITY: f32 = 0.0033;
+    /// structure: mid grey with a little violet, darker than the haze so it reads against it
+    pub const STRUCT: u32 = 0x6c6a78;
+    /// its darker parts
+    pub const SHADE: u32 = 0x4c4a58;
+    /// the tower, the big hulls, keels: near black, the strong shapes of #49
+    pub const DARK: u32 = 0x15161f;
+    /// the hulls' lighter decks: dark slate with a little blue
+    pub const HULL: u32 = 0x2a2c3c;
+    /// platform tops: khaki grey, the warm tint #49 has on its decks
+    pub const DECK: u32 = 0x6f6b55;
+    /// the walkways
+    pub const WALK: u32 = 0x6a6872;
+    /// thin plates and rails of polished metal: they take their colour from what they mirror
+    pub const BLADE: u32 = 0x5d5c6c;
+    /// great curved panes, nearly clear
+    pub const GLASS: u32 = 0xdcdbe8;
+    /// lights: brighter than white, so they bloom
+    pub const GLOW: [f32; 3] = [1.9, 2.1, 2.3];
+    /// AHIMSA's side lights
+    pub const GREEN: [f32; 3] = [0.5, 2.4, 1.1];
+    /// haze that changes with height: dusky low down, bright high up
+    pub const FOG_LOW: u32 = 0x5d5a72;
+    pub const FOG_HIGH: u32 = 0xe4e0ee;
+    pub const FOG_FROM: f32 = -160.0;
+    pub const FOG_TO: f32 = 140.0;
+}
+
+/// How each kind takes light: perceptual roughness, metalness. Satin, not mirror: the hall shows in them softly,
+/// blurred, as in #49 (src/hallview.js SURF; its third number, the strength of reflections, is the reflectance here).
+fn surf(k: Kind) -> (f32, f32, f32) {
+    match k {
+        Kind::Struct => (0.42, 0.45, 0.8),
+        Kind::Shade => (0.38, 0.55, 0.8),
+        Kind::Dark => (0.3, 0.75, 0.9),
+        Kind::Hull => (0.32, 0.7, 0.9),
+        Kind::Deck => (0.34, 0.5, 0.9),
+        Kind::Walk => (0.2, 0.7, 1.1),
+        Kind::Blade => (0.12, 0.95, 1.2),
+        _ => (0.5, 0.0, 0.5),
+    }
+}
+
+pub fn srgb(hex: u32) -> LinearRgba {
+    Color::srgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8).to_linear()
+}
+
+/// A kind's colour as a linear vertex colour, times a piece's tone.
+pub fn colour(k: Kind, tone: f32) -> [f32; 4] {
+    let c = match k {
+        Kind::Glow => return [look::GLOW[0] * tone, look::GLOW[1] * tone, look::GLOW[2] * tone, 1.0],
+        Kind::Green => return [look::GREEN[0] * tone, look::GREEN[1] * tone, look::GREEN[2] * tone, 1.0],
+        Kind::Struct => look::STRUCT,
+        Kind::Shade => look::SHADE,
+        Kind::Dark => look::DARK,
+        Kind::Hull => look::HULL,
+        Kind::Deck => look::DECK,
+        Kind::Walk => look::WALK,
+        Kind::Blade => look::BLADE,
+        Kind::Glass => look::GLASS,
+    };
+    let l = srgb(c);
+    [l.red * tone, l.green * tone, l.blue * tone, 1.0]
+}
+
+/// The plating (plate.wesl) on top of the standard material.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct Plate {
+    #[uniform(100)]
+    pub settings: PlateSettings,
+}
+
+#[derive(ShaderType, Reflect, Debug, Clone, Copy)]
+pub struct PlateSettings {
+    /// 0: stretched shapes, 1: turned forms, 2: none
+    pub mode: u32,
+    pub strength: f32,
+    pub _a: f32,
+    pub _b: f32,
+}
+
+impl MaterialExtension for Plate {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://game/hall/plate.wesl".into()
+    }
+    fn deferred_fragment_shader() -> ShaderRef {
+        "embedded://game/hall/plate.wesl".into()
+    }
+}
+
+pub type PlateMaterial = ExtendedMaterial<StandardMaterial, Plate>;
+
+/// Which place the viewer shows.
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    Hall,
+    Deep,
+}
+
+/// Lighting features turned off (to measure their cost): "shadows", "shafts".
+#[derive(Resource, Clone, Default)]
+pub struct Off(pub Vec<String>);
+
+impl Off {
+    pub fn on(&self, name: &str) -> bool {
+        !self.0.iter().any(|o| o == name)
+    }
+}
+
+/// The materials and shared shapes of the places.
+pub struct PlacesPlugin;
+
+impl Plugin for PlacesPlugin {
+    fn build(&self, app: &mut App) {
+        embedded_asset!(app, "plate.wesl");
+        app.init_resource::<Off>()
+            .add_plugins((
+                MaterialPlugin::<PlateMaterial>::default(),
+                haze::HazePlugin,
+                env::EnvPlugin,
+            ))
+            .add_systems(Startup, spawn_place)
+            .add_systems(Update, fly_drones);
+    }
+}
+
+/// A drone part, moved every frame (src/hallview.js update).
+#[derive(Component)]
+struct DronePart {
+    drone: usize,
+    off: Vec3,
+    size: Vec3,
+    twin: f32,
+    lie: bool,
+}
+
+#[derive(Resource)]
+struct Drones(Vec<hall::Drone>);
+
+/// The materials, made once.
+pub struct Mats {
+    pub part: BTreeMap<Kind, Handle<PlateMaterial>>,
+    pub whole: BTreeMap<Kind, Handle<PlateMaterial>>,
+    pub glow: Handle<StandardMaterial>,
+    pub glass_part: Handle<StandardMaterial>,
+    pub glass_whole: Handle<StandardMaterial>,
+}
+
+pub fn make_mats(plates: &mut Assets<PlateMaterial>, std: &mut Assets<StandardMaterial>) -> Mats {
+    let mut part = BTreeMap::new();
+    let mut whole = BTreeMap::new();
+    for k in Kind::ALL {
+        if k.lit() || k == Kind::Glass {
+            continue;
+        }
+        let (rough, metal, refl) = surf(k);
+        for (w, map) in [(false, &mut part), (true, &mut whole)] {
+            let base = StandardMaterial {
+                base_color: Color::WHITE,
+                perceptual_roughness: rough,
+                metallic: metal,
+                reflectance: 0.5 * refl,
+                double_sided: w,
+                cull_mode: if w {
+                    None
+                } else {
+                    Some(bevy::render::render_resource::Face::Back)
+                },
+                opaque_render_method: OpaqueRendererMethod::Deferred,
+                ..default()
+            };
+            let mode = if k == Kind::Blade {
+                2
+            } else if w {
+                1
+            } else {
+                0
+            };
+            map.insert(
+                k,
+                plates.add(ExtendedMaterial {
+                    base,
+                    extension: Plate {
+                        settings: PlateSettings {
+                            mode,
+                            strength: 1.0,
+                            _a: 0.0,
+                            _b: 0.0,
+                        },
+                    },
+                }),
+            );
+        }
+    }
+    // lights: their own colour, brighter than white, so they bloom; drawn forward (the deferred colour buffer clips
+    // at white); unlit colour skips the exposure, so it takes the lift by hand
+    let glow = std.add(StandardMaterial {
+        base_color: Color::linear_rgb(look::LIFT, look::LIFT, look::LIFT),
+        unlit: true,
+        double_sided: true,
+        cull_mode: None,
+        opaque_render_method: OpaqueRendererMethod::Forward,
+        ..default()
+    });
+    let glass = |c: Color| StandardMaterial {
+        base_color: c.with_alpha(0.08),
+        perceptual_roughness: 0.05,
+        metallic: 0.6,
+        alpha_mode: AlphaMode::Blend,
+        double_sided: true,
+        cull_mode: None,
+        opaque_render_method: OpaqueRendererMethod::Forward,
+        ..default()
+    };
+    let glass_part = std.add(glass(Color::WHITE));
+    let glass_whole = std.add(glass(Color::WHITE));
+    Mats {
+        part,
+        whole,
+        glow,
+        glass_part,
+        glass_whole,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_place(
+    place: Res<Place>,
+    off: Res<Off>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut plates: ResMut<Assets<PlateMaterial>>,
+    mut std: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let mats = make_mats(&mut plates, &mut std);
+    match *place {
+        Place::Hall => spawn_hall(&mut commands, &mut meshes, &mut images, &mats, &off),
+        Place::Deep => deep::spawn_deep(&mut commands, &mut meshes, &mats),
+    }
+}
+
+fn spawn_hall(commands: &mut Commands, meshes: &mut Assets<Mesh>, images: &mut Assets<Image>, mats: &Mats, off: &Off) {
+    let t0 = std::time::Instant::now();
+    let scene = hall::scene(49);
+    let shapes = Shapes::new();
+    // the stretched shapes, gathered by kind into one mesh each, tone as vertex colour
+    let mut parts: BTreeMap<Kind, Batch> = BTreeMap::new();
+    for b in &scene.boxes {
+        parts
+            .entry(b.kind)
+            .or_default()
+            .add_piece(&shapes, b, colour(b.kind, b.tone as f32));
+    }
+    // the walkways the fighter stands on, from the simulation's own solids (the ring is drawn turned)
+    for s in hall::solids() {
+        if ["terrace", "pier", "bridge", "balcony", "step"].contains(&s.kind) {
+            let p = hall::Piece {
+                c: s.c,
+                h: s.h,
+                q: s.q,
+                kind: Kind::Walk,
+                tone: 1.0,
+                shape: Shape::Box,
+            };
+            parts
+                .entry(Kind::Walk)
+                .or_default()
+                .add_piece(&shapes, &p, colour(Kind::Walk, 1.0));
+        }
+    }
+    // the turned shapes, merged into one mesh per kind
+    let mut whole: BTreeMap<Kind, Batch> = BTreeMap::new();
+    for l in &scene.lathes {
+        whole.entry(l.kind).or_default().lathe(l, colour(l.kind, 1.0));
+    }
+    let mut tris = 0;
+    // the wall and roof cast no shadow, so the sun reaches the whole hall as the haze's light does in #49
+    let wall_kind = Kind::Struct;
+    for (is_whole, map) in [(false, parts), (true, whole)] {
+        for (k, batch) in map {
+            if batch.is_empty() {
+                continue;
+            }
+            tris += batch.triangles();
+            let mesh = meshes.add(batch.mesh());
+            let mut e = commands.spawn((
+                Mesh3d(mesh),
+                Transform::default(),
+                Name::new(format!("hall {}", k.name())),
+            ));
+            if k.lit() {
+                e.insert((MeshMaterial3d(mats.glow.clone()), NotShadowCaster));
+            } else if k == Kind::Glass {
+                let m = if is_whole {
+                    mats.glass_whole.clone()
+                } else {
+                    mats.glass_part.clone()
+                };
+                e.insert((MeshMaterial3d(m), NotShadowCaster));
+            } else {
+                let m = if is_whole {
+                    mats.whole[&k].clone()
+                } else {
+                    mats.part[&k].clone()
+                };
+                e.insert(MeshMaterial3d(m));
+                if is_whole && k == wall_kind {
+                    e.insert(NotShadowCaster);
+                }
+            }
+        }
+    }
+
+    // drones: a sleek body, two round pods and a light, each part its own entity, moved every frame
+    let unit = |s: Shape, col: [f32; 4]| {
+        let mut b = Batch::default();
+        b.piece(shapes.get(s), Vec3::ZERO, Vec3::splat(0.5), Quat::IDENTITY, col);
+        b.mesh()
+    };
+    let body = meshes.add(unit(Shape::Lens, colour(Kind::Dark, 1.0)));
+    let pod = meshes.add(unit(Shape::Cyl, colour(Kind::Shade, 1.0)));
+    let lamp = meshes.add(unit(Shape::Box, [2.2, 2.2, 2.4, 1.0]));
+    for (i, _) in scene.drones.iter().enumerate() {
+        let parts: [(Handle<Mesh>, MeshMaterial, Vec3, Vec3, f32, bool); 4] = [
+            (
+                body.clone(),
+                MeshMaterial::Plate(mats.part[&Kind::Dark].clone()),
+                Vec3::ZERO,
+                Vec3::new(1.8, 0.6, 1.0),
+                0.0,
+                false,
+            ),
+            (
+                pod.clone(),
+                MeshMaterial::Plate(mats.part[&Kind::Shade].clone()),
+                Vec3::new(0.0, -0.1, 0.65),
+                Vec3::new(0.5, 1.2, 0.5),
+                -1.0,
+                true,
+            ),
+            (
+                pod.clone(),
+                MeshMaterial::Plate(mats.part[&Kind::Shade].clone()),
+                Vec3::new(0.0, -0.1, 0.65),
+                Vec3::new(0.5, 1.2, 0.5),
+                1.0,
+                true,
+            ),
+            (
+                lamp.clone(),
+                MeshMaterial::Std(mats.glow.clone()),
+                Vec3::new(0.8, 0.0, 0.0),
+                Vec3::new(0.12, 0.14, 0.3),
+                0.0,
+                false,
+            ),
+        ];
+        for (mesh, mat, off, size, twin, lie) in parts {
+            let mut e = commands.spawn((
+                Mesh3d(mesh),
+                Transform::default(),
+                DronePart {
+                    drone: i,
+                    off,
+                    size,
+                    twin,
+                    lie,
+                },
+                Visibility::Hidden,
+                env::HiddenWhileCapturing,
+            ));
+            match mat {
+                MeshMaterial::Plate(m) => e.insert(MeshMaterial3d(m)),
+                MeshMaterial::Std(m) => e.insert((MeshMaterial3d(m), NotShadowCaster)),
+            };
+        }
+    }
+    commands.insert_resource(Drones(scene.drones.clone()));
+    // the reflections are seen from the open air above the bridge, halfway to the tower
+    commands.insert_resource(env::EnvEye(Some(Vec3::new(
+        scene.eye[0] as f32,
+        scene.eye[1] as f32,
+        scene.eye[2] as f32,
+    ))));
+
+    // light falling through the roof's opening: each shaft of the scene is a column of fog (a density texture, so the
+    // rest of the hall stays clear) lit by a spot light far above it, so its light comes down nearly parallel
+    if off.on("shafts") {
+        spawn_shafts(commands, images, &scene.shafts);
+    }
+    // the sun: high and from one side, reaching the whole hall (the wall and roof cast no shadow)
+    commands.spawn((
+        DirectionalLight {
+            color: Color::srgb_u8(0xff, 0xf1, 0xd8),
+            illuminance: 2600.0,
+            shadow_maps_enabled: off.on("shadows"),
+            ..default()
+        },
+        Transform::from_xyz(-17.0, 26.0, 7.0).looking_at(Vec3::ZERO, Vec3::Y),
+        CascadeShadowConfigBuilder {
+            num_cascades: 3,
+            minimum_distance: 0.5,
+            first_cascade_far_bound: 30.0,
+            maximum_distance: 400.0,
+            overlap_proportion: 0.2,
+        }
+        .build(),
+    ));
+    info!(
+        "hall built in {:.0} ms: {} pieces, {} turned forms, {} triangles",
+        t0.elapsed().as_secs_f64() * 1000.0,
+        scene.boxes.len(),
+        scene.lathes.len(),
+        tris
+    );
+}
+
+/// The box of fog the shafts are drawn in: round the tower, from the roof down into the depths.
+const SHAFT_BOX: (Vec3, Vec3) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(240.0, 330.0, 240.0));
+/// How far above its top each shaft's light stands, so the light spreads little down the shaft.
+const SHAFT_LAMP: f32 = 150.0;
+/// The render layer of the lamps that light the shafts. Cameras that see the hall see this layer too (so the lamps light
+/// what they see), but no mesh is on it, so the lamps cast no shadows.
+pub const BEAM_LAYER: usize = 1;
+/// The layers a camera of the hall sees: everything, and the shafts' lamps.
+pub fn view_layers() -> RenderLayers {
+    RenderLayers::from_layers(&[0, BEAM_LAYER])
+}
+
+fn spawn_shafts(commands: &mut Commands, images: &mut Assets<Image>, shafts: &[hall::Shaft]) {
+    let (centre, size) = SHAFT_BOX;
+    let res = UVec3::new(96, 160, 96);
+    // each shaft: its top, its axis downwards, its length, its half widths across (in the shaft's own x and z) and
+    // how strongly it shows
+    struct Beam {
+        top: Vec3,
+        down: Vec3,
+        len: f32,
+        x: Vec3,
+        z: Vec3,
+        hx: f32,
+        hz: f32,
+        alpha: f32,
+    }
+    let beams: Vec<Beam> = shafts
+        .iter()
+        .map(|s| {
+            let q = Quat::from_xyzw(s.q[0] as f32, s.q[1] as f32, s.q[2] as f32, s.q[3] as f32);
+            let up = q * Vec3::Y;
+            let flip = if up.y < 0.0 { -1.0 } else { 1.0 };
+            let c = Vec3::new(s.c[0] as f32, s.c[1] as f32, s.c[2] as f32);
+            let len = 2.0 * s.h[1] as f32;
+            Beam {
+                top: c + up * flip * len / 2.0,
+                down: -up * flip,
+                len,
+                x: q * Vec3::X,
+                z: q * Vec3::Z,
+                hx: s.h[0] as f32,
+                hz: s.h[2] as f32,
+                alpha: s.alpha as f32,
+            }
+        })
+        .collect();
+    // the density: soft at the edges, strongest near the top, fading out towards the bottom (as the JS's shafts fade)
+    let mut data = vec![0u8; (res.x * res.y * res.z) as usize];
+    for k in 0..res.z {
+        for j in 0..res.y {
+            for i in 0..res.x {
+                let uvw = (UVec3::new(i, j, k).as_vec3() + 0.5) / res.as_vec3();
+                let p = centre + (uvw - 0.5) * size;
+                let mut d = 0.0f32;
+                for b in &beams {
+                    let t = (p - b.top).dot(b.down);
+                    if t < 0.0 || t > b.len {
+                        continue;
+                    }
+                    let r = p - b.top - b.down * t;
+                    let e = ((r.dot(b.x) / b.hx).powi(2) + (r.dot(b.z) / b.hz).powi(2)).sqrt();
+                    let edge = 1.0 - smoothstep(0.55, 1.15, e);
+                    let fall = smoothstep(0.0, 0.85, 1.0 - t / b.len);
+                    d += edge * fall * b.alpha / 0.08;
+                }
+                data[(i + j * res.x + k * res.x * res.y) as usize] = (d.min(1.0) * 255.0) as u8;
+            }
+        }
+    }
+    let density = images.add(Image::new(
+        bevy::render::render_resource::Extent3d {
+            width: res.x,
+            height: res.y,
+            depth_or_array_layers: res.z,
+        },
+        bevy::render::render_resource::TextureDimension::D3,
+        data,
+        bevy::render::render_resource::TextureFormat::R8Unorm,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    ));
+    commands.spawn((
+        FogVolume {
+            density_factor: 0.008,
+            density_texture: Some(density),
+            absorption: 0.0,
+            scattering: 0.5,
+            scattering_asymmetry: 0.4,
+            fog_color: Color::srgb(0.96, 0.95, 1.0),
+            light_intensity: 18.0,
+            ..default()
+        },
+        Transform::from_translation(centre).with_scale(size),
+    ));
+    for b in &beams {
+        // a lamp up the shaft's axis, its cone just wider than the shaft where the shaft begins (a narrower cone
+        // loses Bevy's spot falloff to rounding)
+        let lamp = b.top - b.down * SHAFT_LAMP;
+        let reach = SHAFT_LAMP + b.len;
+        let w = b.hx.max(b.hz);
+        let angle = (w * 1.3 / SHAFT_LAMP).atan();
+        // lux where the shaft begins, as a luminous intensity, as lumens (Bevy's spot lights take lumens over 4 pi)
+        let lux = 9000.0 * b.alpha / 0.08;
+        let lumens = lux * SHAFT_LAMP * SHAFT_LAMP * 4.0 * std::f32::consts::PI;
+        commands.spawn((
+            SpotLight {
+                color: Color::srgb(1.0, 0.97, 0.92),
+                intensity: lumens,
+                range: reach + 150.0,
+                radius: 0.0,
+                // Bevy lights the fog only for lights with shadow maps; the lamps sit on their own layer, which no
+                // mesh is on, so their shadow maps stay empty and cost next to nothing
+                shadow_maps_enabled: true,
+                inner_angle: angle * 0.7,
+                outer_angle: angle,
+                ..default()
+            },
+            Transform::from_translation(lamp).looking_to(b.down, Vec3::X),
+            VolumetricLight,
+            RenderLayers::layer(BEAM_LAYER),
+        ));
+    }
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+enum MeshMaterial {
+    Plate(Handle<PlateMaterial>),
+    Std(Handle<StandardMaterial>),
+}
+
+/// Drones drifting on slow circles, bobbing.
+fn fly_drones(time: Res<Time>, drones: Option<Res<Drones>>, mut q: Query<(&DronePart, &mut Transform)>) {
+    let Some(drones) = drones else {
+        return;
+    };
+    let t = time.elapsed_secs_f64();
+    let lie = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    for (part, mut tf) in &mut q {
+        let d = &drones.0[part.drone];
+        let a = d.a + t * d.speed;
+        let heading = a + if d.speed > 0.0 { 0.0 } else { std::f64::consts::PI };
+        let p = Vec3::new(
+            (a.cos() * d.rad) as f32,
+            (d.y + (t * 0.4 + d.bob).sin() * 1.2) as f32,
+            (a.sin() * d.rad) as f32,
+        );
+        let q = Quat::from_rotation_y(-heading as f32);
+        let side = if part.twin == 0.0 { 1.0 } else { part.twin };
+        let size = d.size as f32;
+        let off = Vec3::new(part.off.x, part.off.y, part.off.z * side) * size;
+        tf.translation = p + q * off;
+        tf.rotation = if part.lie { q * lie } else { q };
+        tf.scale = part.size * size;
+    }
+}
