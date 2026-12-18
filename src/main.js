@@ -676,6 +676,7 @@ async function start() {
   };
   sync();
   setFoe('any');
+  if (location.hash === '#deep') deep(); // index.html#deep opens straight in the deep room
   document.body.classList.add('ready');
   requestAnimationFrame(frame);
 }
