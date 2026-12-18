@@ -5,6 +5,7 @@ import { Weapon, Shield, Flares } from './plasma.js';
 import { Arms } from './armsview.js';
 import { ShipView, SHIP_SKY } from './shipview.js';
 import { Overlay } from './overlay.js';
+import { skinOf, dress } from './skins.js';
 
 const C = { ground: 0x6f8c8a, disc: 0x86a29d, ring: 0x5d7876, far: 0x6f8c8a, sun: 0xfff1d8, sky: 0xa9c0cf };
 const HOT = [
@@ -15,6 +16,7 @@ const HOT = [
 ];
 
 const CHIP = [new THREE.Color(0x6f5fb0), new THREE.Color(0xb9bec6), new THREE.Color(0x54478c)],
+  CHIP_M = [MAT.G_ARMOR, MAT.G_VIOLET, MAT.G_STEEL_D].map(m => new THREE.Color(COLOR[m])),
   RUSTY = [new THREE.Color(0x8c4c35), new THREE.Color(0x2b2422), new THREE.Color(0x5e3328)]; // the giant's broken armour, and a robot's
 
 const FACES = [
@@ -51,7 +53,13 @@ const FACES = [
   ],
 ];
 const LIN = COLOR.map(c => new THREE.Color(c));
-const GLOW = -1e6; // a heat time no cut can have: the shader draws these faces as a thin line of light
+const GLOW = -1e6, // a heat time no cut can have: the shader draws these faces as a thin line of light
+  LIT = -2e6, // the same, in the cube's own colour (the giant's violet optics and vents)
+  FLICK = -3e6, // the same, failing: it flickers (a small robot's last working seam)
+  LIGHT = new Float32Array(COLOR.length);
+LIGHT[MAT.SEAM] = GLOW;
+LIGHT[MAT.G_GLOW] = LIT;
+LIGHT[MAT.R_LIGHT] = FLICK;
 
 // The fighter's finer body for the mature look, made once; drawing only.
 let fine = null;
@@ -109,6 +117,17 @@ function bendArm(T, U, A, side) {
   A.position.copy(e);
 }
 
+// Is this arm still joined to this torso at the shoulder, and the forearm to it at the elbow (as the simulation places them)?
+const J = new THREE.Vector3();
+function joined(T, U, A, side) {
+  J.set(side * WIDE, 0.56, 0)
+    .applyQuaternion(T.quaternion)
+    .add(T.position);
+  if (J.distanceTo(U.position) > 0.12) return false;
+  J.set(0, -UPPER, 0).applyQuaternion(U.quaternion).add(U.position);
+  return J.distanceTo(A.position) < 0.12;
+}
+
 function partGeometry(g) {
   const S = g.s || V, // cube size: drawing-only grids may be finer
     pos = [],
@@ -135,7 +154,7 @@ function partGeometry(g) {
           cz = z + 0.5 + N[2] * 0.5 + (U[2] * a + W[2] * b) * 0.5;
         pos.push((cx - g.ox) * S, (cy - g.oy) * S, (cz - g.oz) * S);
         nor.push(...N);
-        heat.push(m === MAT.SEAM ? GLOW : g.heat[i]);
+        heat.push(LIGHT[m] || g.heat[i]);
         const q = (u, w) =>
           g.seen(x + N[0] + U[0] * u + W[0] * w, y + N[1] + U[1] * u + W[1] * w, z + N[2] + U[2] * u + W[2] * w)
             ? 1
@@ -204,6 +223,7 @@ export class View {
     this.makeGhost();
     this.makeOutline();
     this.meshes = new Map();
+    this.dressed = new WeakMap(); // part: its drawn body in the mature look, and the version it was made for
     this.makeGround();
     this.kits = [];
     this.kit(0);
@@ -243,7 +263,13 @@ export class View {
           float age = uTime - vHeat;
           if (age < 0.16) outgoingLight = vec3(1.0, 0.98, 0.96); else if (age < 0.75) outgoingLight = vec3(1.0, 0.13, 0.05);
           else if (age < 1.7) outgoingLight = vec3(0.6, 0.03, 0.02); else if (age < 3.2) outgoingLight = mix(outgoingLight, vec3(0.2, 0.01, 0.01), 0.75);
-          if (vHeat < -5.0e5) outgoingLight = vec3(1.0, 0.95, 0.84);
+          if (vHeat < -2.5e6) {
+            float cell = fract(sin(dot(floor(vW * 1.7), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+            float f = fract(sin(floor(uTime * 8.0 + cell * 17.0) * 91.7 + cell * 47.0) * 43758.5453);
+            float burst = step(0.55, fract(sin(floor(uTime * 0.9 + cell * 5.0) * 12.3) * 4375.85));
+            outgoingLight = diffuseColor.rgb * (f > 0.45 && burst > 0.5 ? 1.5 : 0.22);
+          } else if (vHeat < -1.5e6) outgoingLight = diffuseColor.rgb * 1.4;
+          else if (vHeat < -5.0e5) outgoingLight = vec3(1.0, 0.95, 0.84);
           #include <opaque_fragment>`,
         );
     };
@@ -457,11 +483,17 @@ export class View {
       i++;
       e.visible = true;
       e.quaternion.copy(h.quaternion);
-      e.scale.set(V * 1.25, V * 0.95, V * 0.5);
-      e.position
-        .set(V * 0.6, V * 3.5, V * 2.85)
-        .applyQuaternion(h.quaternion)
-        .add(h.position);
+      if (h.src.s) {
+        // the finer head: what is left of the sensor line, at one end of the cracked visor
+        e.scale.set(0.05, 0.016, 0.02);
+        e.position.set(0.035, 0.235, 0.122).applyQuaternion(h.quaternion).add(h.position);
+      } else {
+        e.scale.set(V * 1.25, V * 0.95, V * 0.5);
+        e.position
+          .set(V * 0.6, V * 3.5, V * 2.85)
+          .applyQuaternion(h.quaternion)
+          .add(h.position);
+      }
       e.material.color.copy(off).lerp(on, Math.max(0, Math.min(1, z.eye)));
     }
     for (; i < this.zeyes.length; i++) this.zeyes[i].visible = false;
@@ -614,10 +646,17 @@ export class View {
     }
   }
 
-  // The cubes a part is drawn from: in the mature look, a whole fighter part uses the finer body; anything else its own cubes.
+  // The cubes a part is drawn from. In the mature look a whole fighter part uses the finer body; a robot's or the giant's part,
+  // whole or cut, its drawn body (skins.js), rebuilt whenever its own cubes change. Anything else, and the classic look: its own cubes.
   shape(p) {
-    if (this.look !== 'mature' || p.owner !== 'F' || p.grid.count !== p.start) return p.grid;
-    return fineGrid(p.role) || p.grid;
+    if (this.look !== 'mature') return p.grid;
+    if (p.owner === 'F') return p.grid.count !== p.start ? p.grid : fineGrid(p.role) || p.grid;
+    const d = skinOf(p);
+    if (!d) return p.grid;
+    let c = this.dressed.get(p);
+    if (!c || c.ver !== p.version || c.grid !== p.grid)
+      this.dressed.set(p, (c = { ver: p.version, grid: p.grid, out: dress(p.grid, d) }));
+    return c.out;
   }
   // The kit that draws fighter i: the one you play always uses the first, which lights the world.
   slot(i) {
@@ -714,6 +753,18 @@ export class View {
         if (U && A && U.src.s && A.src.s) bendArm(T, U, A, n === 'L' ? 1 : -1);
       }
     }
+    // the robots are the same frame: the same narrower shoulders, for every arm still joined at shoulder and elbow
+    for (const z of sim.mobs || []) {
+      const P = z.parts,
+        T = P && this.meshes.get(P.torso);
+      if (!T || !T.src.s) continue;
+      for (const n of 'LR') {
+        const U = this.meshes.get(P['uarm' + n]),
+          A = this.meshes.get(P['farm' + n]),
+          side = n === 'L' ? 1 : -1;
+        if (U && A && U.src.s && A.src.s && joined(T, U, A, side)) bendArm(T, U, A, side);
+      }
+    }
     this.outline(this.marked === 'M' ? sim.M.alive && 'M' : this.marked);
     // each fighter's kit, drawn as if it were the only one: its own weapon, its own shots. The one you play comes first.
     const F = sim.F,
@@ -779,7 +830,7 @@ export class View {
         b.kind === 'dust'
           ? dust
           : b.kind === 'chip'
-            ? CHIP[((b.size * 1e5) | 0) % 3]
+            ? (this.look === 'mature' ? CHIP_M : CHIP)[((b.size * 1e5) | 0) % 3]
             : b.kind === 'rust'
               ? RUSTY[((b.size * 1e5) | 0) % 3]
               : u < 0.18
