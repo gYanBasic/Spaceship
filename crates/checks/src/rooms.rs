@@ -2,14 +2,14 @@
 //! doors, whether anything ends up inside a wall or outside the rooms, whether bolts and mines stop at walls, locked
 //! doors, guard posts, weapons on machines, the fabricator's robots, and what the rooms cost per step.
 //! Ported from tools/checks/rooms.mjs, with its thresholds. SEED=n for other dice (default 1, as the JS).
-//! Not ported: part 4, the shared game's mirror (it needs net.rs: encode_state, Seen, Mirror).
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use sim::core::{MobId, PartId};
-use sim::map::Box3;
+use sim::map::{Box3, Machine};
 use sim::math::V3;
 use sim::mobs::{Mob, MobHow};
+use sim::net::{Mirror, Seen, encode_state};
 use sim::{Cfg, Event, Sim};
 
 use crate::systems::fixed;
@@ -647,8 +647,47 @@ pub fn run() -> Result<(), String> {
     }
 
     // ---- 4. a shared game: the page's mirror builds the same rooms from the map's name, and follows which doors are
-    // shut. Not ported: it needs net.rs (encode_state, Seen, Mirror), which is still a stub.
-    println!("\nmirror: not ported yet (needs net.rs: encode_state, Seen, Mirror)");
+    // shut
+    {
+        let mut s = ship(2, 2, "any", None);
+        let mut seen = Seen::new();
+        let mut m = Mirror::new();
+        let mut send = |s: &mut Sim, m: &mut Mirror| m.apply(&encode_state(s, 1, &mut seen, &[]));
+        for _ in 0..40 {
+            s.step();
+        }
+        send(&mut s, &mut m)?;
+        let ids = |list: &[Machine]| list.iter().map(|x| x.id.clone()).collect::<Vec<_>>().join(",");
+        let sm = s.map.as_ref().unwrap();
+        let same = m.map.as_ref().is_some_and(|mm| {
+            mm.walls.len() == sm.walls.len()
+                && ids(&m.machines) == ids(&s.machines)
+                && mm.doors.iter().zip(&sm.doors).all(|(a, b)| a.locked == b.locked)
+        });
+        // the cage door is held by the breaker's power
+        s.systems.as_mut().unwrap().set("breaker", "on", 0.0);
+        for _ in 0..40 {
+            s.step();
+        }
+        send(&mut s, &mut m)?;
+        let open = m
+            .map
+            .as_ref()
+            .and_then(|mm| mm.door("cage_door"))
+            .is_some_and(|d| !d.locked);
+        let sys_same = m.systems.as_ref().map(|sy| sy.snapshot().to_json())
+            == s.systems.as_ref().map(|sy| sy.snapshot().to_json());
+        println!(
+            "\nmirror: map {}, {} wall boxes, {} machines, same as the host: {same}; cage door opened on the page: \
+             {open}; systems the same: {sys_same}",
+            m.map.as_ref().map_or("none", |mm| mm.name.as_str()),
+            m.map.as_ref().map_or(0, |mm| mm.walls.len()),
+            m.machines.len()
+        );
+        if !same || !open || !sys_same {
+            fail("the mirror does not build the same rooms or systems");
+        }
+    }
 
     // ---- 5. cost per step: the same fight in the arena and in the ship
     for map in ["arena", "ship"] {
