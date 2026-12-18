@@ -9,6 +9,7 @@ import { Grid } from './voxels.js';
 import { Part } from './core.js';
 import { ARMS } from './arms.js';
 import { mapNamed } from './map.js';
+import { Systems } from './systems.js';
 
 const V3 = THREE.Vector3,
   Q4 = THREE.Quaternion,
@@ -78,6 +79,8 @@ export function encodeState(sim, me, seen, events) {
       cfg: { heat: sim.cfg.heat, stroke: sim.cfg.stroke, map: sim.cfg.map || 'arena' },
       // the ship's walls are never sent: the page builds them from the same file. Only which locked doors are shut travels.
       shut: sim.map ? sim.map.doors.filter(d => d.locked).map(d => d.id) : [],
+      // the ship's systems as one small snapshot (about 150 bytes); the page only loads it, it never steps them
+      sys: sim.systems ? sim.systems.snapshot() : null,
       crew,
       M: { alive: M.alive, pos: vec(M.pos), body: M.body ? M.body.id : 0, hp: M.hp, full: M.full },
       // a robot's list of parts only when it changed since this player last heard
@@ -468,6 +471,10 @@ export class Mirror {
     }
     if (this.map)
       for (const d of this.map.doors) if (d.lock) this.map.setLocked(d.id, (head.shut || []).includes(d.id));
+    if (head.sys) {
+      (this.systems ||= new Systems()).load(head.sys);
+      this.systems.events.length = 0; // what happened arrives as the host's 'sys' events instead
+    } else this.systems = null;
     this.me = head.me;
     this.t0 = this.ready ? this.t1 : head.t;
     this.t1 = head.t;

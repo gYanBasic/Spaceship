@@ -192,10 +192,10 @@ export const MobsMixin = {
         this.thinkMob(z);
         if (z.alive && z.grab > 0 && !z.rag) foe.F.held++;
       }
-    if (alive < c.mobs && this.mobWait <= 0) {
+    if (alive < c.mobs && this.mobWait <= 0 && !this.systems) {
       this.spawnMob(false);
       this.mobWait = 2.5 + Math.random() * 2.5;
-    } // the fallen are replaced, one at a time
+    } // the fallen are replaced, one at a time (in the ship the fabricator makes them: see ship.js)
     for (const k of this.crew) {
       const F = k.F;
       if (F.held >= 3 && F.up) {
@@ -700,6 +700,7 @@ export const MobsMixin = {
   killMob(z, how) {
     if (!z.alive) return;
     z.alive = false;
+    if (this.systems) this.wrecks = (this.wrecks || 0) + 1; // in the ship, haulers take its scrap back to the pile
     z.eye = 0;
     z.grab = 0;
     z.hp = 0;

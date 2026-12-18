@@ -169,6 +169,32 @@ const SHAPES = {
     if (Math.abs(x) < 1.1 && Math.abs(z - pz) < 0.35 && y < 0.15) m = M.STEEL_D;
     return m;
   },
+  // a shield emitter: a squat base, a column wound with brass coils, a lit cap that throws the field
+  shield(x, y, z, [w, h]) {
+    let m = 0;
+    const ax = Math.abs(x),
+      az = Math.abs(z),
+      r = Math.hypot(x, z);
+    if (ax < w / 2 - 0.05 && az < w / 2 - 0.05 && y < 0.3)
+      m = stripe(x, z) && (ax > w / 2 - 0.25 || az > w / 2 - 0.25) ? M.CAUTION : M.STEEL_D;
+    if (r < 0.32 && y >= 0.3 && y < h - 0.5) m = M.STEEL;
+    if (r < 0.44 && y >= 0.5 && y < h - 0.6 && (y - 0.5) % 0.36 < 0.18) m = M.BRASS;
+    if (r < 0.52 && y >= h - 0.5 && y < h - 0.32) m = M.STEEL_D;
+    if (r < 0.34 && y >= h - 0.32) m = M.LAMP;
+    return m;
+  },
+  // a door lock: a box on the wall by the door, a screen, and the heavy bolt it throws through the frame
+  lock(x, y, z, [w, h, d]) {
+    let m = 0;
+    const ax = Math.abs(x);
+    if (ax < w / 2 && y > 0.3 && y < h && z < d / 2 - 0.2) m = M.PANEL;
+    if (ax < w / 2 && y > 0.3 && y < h && z < d / 2 - 0.2 && (y < 0.45 || y > h - 0.15)) m = M.STEEL_D;
+    if (ax < w / 2 - 0.15 && y > h - 0.65 && y < h - 0.3 && z >= d / 2 - 0.2) m = M.SCREEN;
+    if (ax < w / 2 - 0.1 && y > 0.55 && y < 0.8 && z >= d / 2 - 0.2) m = stripe(x, y) ? M.CAUTION : M.STEEL_D;
+    if (Math.hypot(x, y - 1.0) < 0.12 && z >= d / 2 - 0.2) m = M.LAMP;
+    if (y <= 0.3 && ax < w / 2 - 0.1 && Math.abs(z) < d / 2 - 0.3) m = M.PIPE;
+    return m;
+  },
 };
 
 // props: plain clutter, not machines

@@ -506,6 +506,11 @@ export const ArmsMixin = {
       if (wall && (!h || wall.t < h.t)) {
         b.dead = true;
         this.emit('scorch', { p: wall.p, n: wall.n, ground: true });
+        const id = this.ownerOf(wall.box); // a machine or a locked door takes the hit
+        if (id) {
+          if (this.crew[b.by]) this.bind(this.crew[b.by]);
+          this.hitMachine(id, HARM.bolt, wall.p, 'bolt');
+        }
         continue;
       }
       if (!h) {
@@ -575,6 +580,8 @@ export const ArmsMixin = {
     );
     if (!h) {
       if (wall && B.n % 4 === 0) this.emit('burn', { p: wall.p, n: wall.n });
+      const id = wall && this.ownerOf(wall.box);
+      if (id) this.beamMachine(id, HARM.beam * (0.6 + F.load) * DT, wall.p);
       return;
     }
     const q = h.part;

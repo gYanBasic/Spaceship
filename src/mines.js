@@ -136,6 +136,10 @@ export const MinesMixin = {
       R: MINE.R,
       on: m.part ? (m.part.z ? 'robot' : m.part.owner === 'M' ? 'giant' : 'debris') : 'ground',
     });
+    if (this.systems) {
+      if (this.crew[m.by]) this.bind(this.crew[m.by]);
+      this.blastMachines(at);
+    }
   },
   // how far the blast is from a part's nearest cubes, roughly; nothing if the mine was stuck on it
   reachOf(w, p) {

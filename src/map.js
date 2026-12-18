@@ -82,7 +82,7 @@ export class ShipMap {
         width: d.width,
         n,
         rect,
-        lock: d.lock || null, // { kind: 'card', card } or { kind: 'power', node }: kept as data, opened by sim.unlock for now
+        lock: d.lock || null, // { kind: 'power', node }: shut while that systems node works (the sim opens it; see ship.js)
         locked: !!d.lock,
         box: { x0: rect[0], z0: rect[1], x1: rect[2], z1: rect[3], y0: -0.5, y1: Math.max(a.height, b.height) },
       };
@@ -376,11 +376,9 @@ export class ShipMap {
       if (this.clear(from, path[k], r, keys)) return { p: path[k], direct: false, stuck };
     return { p: path[0], direct: false, stuck };
   }
-  // does a key open this door: its id, its card, its power node, or '*' (any)
+  // does a key open this door: its id, its lock's node, or '*' (any)
   opens(d, keys) {
-    return (
-      !!keys && (keys.includes('*') || keys.includes(d.id) || keys.includes(d.lock.card) || keys.includes(d.lock.node))
-    );
+    return !!keys && (keys.includes('*') || keys.includes(d.id) || keys.includes(d.lock.node));
   }
   // can a body of radius r with these keys go through this door
   fits(d, r, keys) {

@@ -10,6 +10,7 @@ import { ArmsMixin, ARMS, HARM } from './arms.js';
 import { MobsMixin } from './zombies.js';
 import { MinesMixin } from './mines.js';
 import { mapNamed } from './map.js';
+import { ShipMixin } from './ship.js';
 export { DT };
 
 export const DEFAULTS = {
@@ -85,8 +86,10 @@ export class Sim {
     this.statics = new Set();
     this.machines = new Map();
     this.map = mapNamed(this.cfg.map);
+    this.systems = null;
     if (this.map) {
       this.buildMap();
+      this.makeShip();
       const s = this.map.rooms.flatMap(r => r.giant)[0] || { x: 0, z: 0, yaw: 0 };
       this.makeMonster(new V3(s.x, 0, s.z), s.yaw);
     } else this.makeMonster();
@@ -130,7 +133,7 @@ export class Sim {
     this.statics.add(c.handle);
     return c;
   }
-  // A locked door is a solid slab until opened. lock / unlock shut and open it (a card, a power cut: later steps decide when).
+  // A locked door is a solid slab until opened. lock / unlock shut and open it; ship.js decides when (its lock machine stops working, or the door is forced).
   lock(id) {
     const d = this.map && this.map.doors.find(d => d.id === id);
     if (!d || !d.lock || d.locked) return false;
@@ -154,7 +157,7 @@ export class Sim {
     return this.map ? this.map.roomAt(x, z) : null;
   }
   // The next point to walk toward on the way from `from` to `to` (straight there in the arena).
-  // o: the walker's radius, or { r, keys }: keys (door ids, cards or power nodes) let it be routed through those locked doors.
+  // o: the walker's radius, or { r, keys }: keys (door ids or lock nodes) let it be routed through those locked doors.
   route(from, to, o = 0.4) {
     return this.map ? this.map.route(from, to, o).p : to.clone().setY(0);
   }
@@ -704,6 +707,8 @@ export class Sim {
     this.stepBolts();
     each(() => this.stepBeam());
     this.stepMines();
+    each(() => this.strikeMachines());
+    this.stepShip();
     if (this.finish) {
       this.bind(crew[this.finish.by] || crew[0]);
       this.finishNow();
@@ -712,4 +717,4 @@ export class Sim {
     this.bind(crew[this.me] || crew[0]);
   }
 }
-Object.assign(Sim.prototype, MonsterMixin, FighterMixin, ContactMixin, ArmsMixin, MobsMixin, MinesMixin);
+Object.assign(Sim.prototype, MonsterMixin, FighterMixin, ContactMixin, ArmsMixin, MobsMixin, MinesMixin, ShipMixin);

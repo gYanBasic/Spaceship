@@ -395,7 +395,63 @@ async function start() {
   };
   const MOVE = { leap: 'Slam', bash: 'Bash', dodge: 'Dodge', swing: 'Swing', chop: 'Chop', thrust: 'Thrust' },
     the = w => (w === 'body' ? 'monster' : w);
+  // the ship's machines and rooms in plain words
+  const NAME = {
+      reactor: 'reactor',
+      pump: 'coolant pump',
+      breaker: 'breaker',
+      throttle: 'engine throttle',
+      shield_reactor: 'reactor shield',
+      shield_shaft: 'shaft shield',
+      lock_chamber: 'chamber lock',
+      chamber_door: 'chamber door',
+      cage_door: 'cage door',
+      fabricator: 'fabricator',
+      charger_bay: 'bay charger',
+      charger_hold: 'hold charger',
+      station: 'station',
+      gravity_device: 'gravity device',
+      bypass_hold: 'bypass valve',
+      scrap_hold: 'scrap pile',
+    },
+    ROOM = { reactor_room: 'reactor room', fab_bay: 'fabrication bay', shaft: 'shaft', cargo_hold: 'cargo hold' },
+    nm = id => NAME[id] || id.replace(/_/g, ' '),
+    cap = t => t[0].toUpperCase() + t.slice(1),
+    list = ids =>
+      ids
+        .map(nm)
+        .join(', ')
+        .replace(/, ([^,]*)$/, ' and $1');
+  const shipLine = e => {
+    if (e.type === 'machine') {
+      if (e.who !== sim.me) return;
+      if (e.sealed) say(`The ${nm(e.id)} is sealed: nothing gets through`);
+      else if (e.shield > 0 && !e.dealt) say(`The ${nm(e.id)}'s shield takes the blow`);
+      else if (e.armor) say(`Too light for the ${nm(e.id)}'s armour`);
+      return;
+    }
+    if (e.type === 'door') return say(`${cap(nm(e.id))} ${e.locked ? 'shuts' : 'opens'}`);
+    if (e.type !== 'sys') return;
+    const w = e.what;
+    if (w === 'broken') say(`${cap(nm(e.id))} broken`);
+    if (w === 'damaged' && e.health <= 0.5) say(`${cap(nm(e.id))} badly damaged`);
+    if (w === 'repaired') say(`${cap(nm(e.id))} repaired`);
+    if (w === 'patched') say(`A stopgap on the ${nm(e.id)}`);
+    if (w === 'shield_down') say(`${cap(nm(e.id))} down: the ${list(e.covers)} are open`);
+    if (w === 'shield_up') say(`${cap(nm(e.id))} back up`);
+    if (w === 'overheating') say('The reactor runs hot');
+    if (w === 'throttled') say(`The reactor throttles down to ${Math.round(e.output * 100)}%`);
+    if (w === 'cooled') say('The reactor cools');
+    if (w === 'shed') say(`The ${ROOM[e.id] || e.id} goes dark`);
+    if (w === 'restored') say(`Power back in the ${ROOM[e.id] || e.id}`);
+    if (w === 'gravity_lost') say('Gravity in the shaft swings back down');
+    if (w === 'gravity_restored') say('The shaft wall holds you again');
+    if (w === 'starved') say('The fabricator runs out of scrap');
+    if (w === 'rerouted') say('Coolant rerouted through the cargo hold');
+    if (w === 'robot_out') say('A new robot walks out of the fabricator');
+  };
   const story = e => {
+    shipLine(e);
     // worded by what moved what, never by which limb it was
     if (e.type === 'zwake') say('The small robots stir');
     if (e.type === 'dragged') say('Dragged down by robots');

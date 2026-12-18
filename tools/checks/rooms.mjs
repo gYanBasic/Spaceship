@@ -186,48 +186,147 @@ for (const players of [1, 2]) {
   if (!stuck.some(e => e.what === 'wall')) fail('no mine stuck to the wall');
 }
 
-// ---- 3. locked doors and keys
+// ---- 3. locked doors: shut while the machine that holds them works, open when it stops or when the door is forced
 {
   const s = new Sim({ map: 'ship', mobs: 0, foe: 'none' }),
     m = s.map,
     a = new V3(2, 0, -16),
     b = new V3(-9, 0, -18),
-    door = m.doors.find(d => d.id === 'chamber_door');
+    door = m.doors.find(d => d.id === 'chamber_door'),
+    run = n => {
+      for (let k = 0; k < n; k++) s.step();
+      s.events.length = 0;
+    };
   console.log(
     `\nlocked doors: ${m.doors
       .filter(d => d.lock)
       .map(d => `${d.id} (${JSON.stringify(d.lock)})`)
       .join(', ')}`,
   );
+  run(30);
   const shut = m.route(a, b, 0.45),
-    keyed = m.route(a, b, { r: 0.45, keys: ['reactor_access'] }),
+    keyed = m.route(a, b, { r: 0.45, keys: ['lock_chamber'] }),
     ray = m.ray(new V3(-3, 1, -18), new V3(-1, 0, 0), 6);
-  console.log(`  to the chamber without a card: stuck ${!!shut.stuck}, next ${f(shut.p.x)}, ${f(shut.p.z)}`);
-  console.log(`  with the card: stuck ${!!keyed.stuck}, next ${f(keyed.p.x)}, ${f(keyed.p.z)}`);
+  console.log(`  to the chamber while its lock works: stuck ${!!shut.stuck}, next ${f(shut.p.x)}, ${f(shut.p.z)}`);
+  console.log(`  routed as if the lock were off: stuck ${!!keyed.stuck}, next ${f(keyed.p.x)}, ${f(keyed.p.z)}`);
   console.log(`  a line at the shut door stops at x ${ray ? f(ray.p.x, 2) : 'nothing'}`);
   if (!shut.stuck || keyed.stuck || !ray || ray.p.x < door.rect[2] - 0.01) fail('a locked door does not hold');
-  s.unlock('chamber_door');
+  s.systems.set('lock_chamber', 'on', 0); // the lock stops working (as if broken or cut off)
+  run(30);
   const open = m.route(a, b, 0.45),
     ray2 = m.ray(new V3(-3, 1, -18), new V3(-1, 0, 0), 6);
   console.log(
-    `  unlocked: stuck ${!!open.stuck}, next ${f(open.p.x)}, ${f(open.p.z)}; the line now stops at x ${ray2 ? f(ray2.p.x, 2) : 'nothing'}`,
+    `  lock switched off: door locked ${door.locked}; stuck ${!!open.stuck}, next ${f(open.p.x)}, ${f(open.p.z)}; the line now stops at x ${ray2 ? f(ray2.p.x, 2) : 'nothing'}`,
   );
-  if (open.stuck || (ray2 && ray2.p.x > door.rect[0])) fail('an unlocked door is still shut');
-  // a fighter walks into the chamber through the open door, and is kept out once it is shut again
+  if (door.locked || open.stuck || (ray2 && ray2.p.x > door.rect[0])) fail('the door stayed shut without its lock');
+  // a fighter walks into the chamber through the open door, and is kept out once the lock works again
   const walk = (to, n) => {
     for (let k = 0; k < n; k++) {
       const w = s.route(s.F.pos, to, 0.4).sub(s.F.pos).setY(0);
       s.steer(w.length() > 0.3 ? w.normalize() : new V3(), to);
       s.step();
     }
+    s.events.length = 0;
     return where(s, s.F.pos);
   };
   console.log(`  fighter walks to the chamber: ends in ${walk(b, 120 * 25)}`);
   if (where(s, s.F.pos) !== 'reactor_chamber') fail('the fighter could not walk through an open door');
   walk(new V3(2, 0, -16), 120 * 8);
-  s.lock('chamber_door');
-  console.log(`  door shut again, fighter tries: ends in ${walk(b, 120 * 10)}`);
-  if (where(s, s.F.pos) === 'reactor_chamber') fail('the fighter walked through a shut door');
+  s.systems.set('lock_chamber', 'on', 1);
+  run(30);
+  console.log(`  fighter out, lock on: door locked ${door.locked}; fighter tries: ends in ${walk(b, 120 * 10)}`);
+  if (!door.locked || where(s, s.F.pos) === 'reactor_chamber')
+    fail('the door did not shut again, or the fighter walked through');
+  // forcing: the door itself has health and armour
+  const light = [],
+    heavy = [];
+  for (let k = 0; k < 3; k++) {
+    s.hitMachine('chamber_door', 3, door.at);
+    light.push(s.systems.lastHit.dealt);
+  }
+  let hits = 0;
+  while (!s.systems.node('chamber_door').broken && hits < 200) {
+    s.hitMachine('chamber_door', 12, door.at);
+    heavy.push(s.systems.lastHit.dealt);
+    hits++;
+  }
+  run(30);
+  console.log(
+    `  forcing the door: chops do ${light.join(', ')}; slams (12) break it in ${hits} blows; door locked ${door.locked}`,
+  );
+  if (light.some(d => d > 0) || hits >= 200 || door.locked)
+    fail('the door cannot be forced, or light blows get through');
+}
+
+// ---- 3b. weapons on machines, and the fabricator's robots
+{
+  const s = new Sim({ map: 'ship', mobs: 0, foe: 'none' }),
+    fab = s.machines.get('fabricator'),
+    aim = fab.p.clone().setY(1.2),
+    got = [];
+  const shoot = (arm, n, every, fire = 'attack') => {
+    s.reset();
+    s.equip(arm);
+    got.length = 0;
+    for (let k = 0; k < n; k++) {
+      s.steer(new V3(), aim, false, false, null, aim);
+      if (k % every === 0) s.use(fire);
+      s.step();
+      for (const e of s.events) if (e.type === 'machine') got.push(e);
+      s.events.length = 0;
+    }
+    return got.slice();
+  };
+  const bolts = shoot('gun', 240, 30),
+    mines = shoot('mines', 480, 120);
+  console.log(
+    `\nfabricator (armour 2) from ${f(s.F.pos.x)}, ${f(s.F.pos.z)}: bolts ${bolts.length} hits, ${bolts.filter(e => e.armor).length} stopped by armour; mines ${mines.length} hits, dealt ${mines.map(e => f(e.dealt)).join(', ')}`,
+  );
+  if (!bolts.length || bolts.some(e => e.dealt > 0))
+    fail('bolts did not reach the fabricator, or got through its armour');
+  if (!mines.some(e => e.dealt > 0)) fail('mines did no harm to the fabricator');
+  // melee: walk up to the fabricator and swing
+  s.reset();
+  s.equip('sword');
+  const front = fab.p.clone().add(new V3(0, 0, fab.box.z1 - fab.p.z + 1.1));
+  for (let k = 0; k < 120 * 6; k++) {
+    const w = s.route(s.F.pos, front, 0.4).sub(s.F.pos).setY(0);
+    s.steer(w.length() > 0.2 ? w.normalize() : new V3(), aim);
+    s.step();
+  }
+  s.events.length = 0;
+  const cuts = [];
+  for (let k = 0; k < 120 * 6; k++) {
+    s.steer(new V3(), aim, false, false, null, aim);
+    if (k % 120 === 0) s.use('attack');
+    s.step();
+    for (const e of s.events) if (e.type === 'machine') cuts.push(e);
+    s.events.length = 0;
+  }
+  console.log(
+    `sword at the fabricator from ${f(s.F.pos.x)}, ${f(s.F.pos.z)}: ${cuts.length} hits (${cuts.map(e => e.how + ' ' + f(e.dealt)).join(', ')}); health ${f(s.systems.node('fabricator').health * 100)}%`,
+  );
+  if (!cuts.some(e => e.dealt > 0)) fail('sword swings do not hurt a machine');
+  // robots: in the ship they come out of the fabricator, not from thin air
+  const r = new Sim({ map: 'ship', mobs: 3, foe: 'none' });
+  let out = 0,
+    starved = false;
+  for (let k = 0; k < 120 * 60; k++) {
+    if (k % 240 === 0)
+      for (const z of r.mobs)
+        if (z.alive && !z.guard) r.killMob(z, { kind: 'blunt', at: z.pos.clone().setY(1), dir: new V3(0, 0, 1) });
+    idle(r);
+    r.step();
+    for (const e of r.events) {
+      if (e.type === 'sys' && e.what === 'robot_out') out++;
+      if (e.type === 'sys' && e.what === 'starved') starved = true;
+    }
+    r.events.length = 0;
+  }
+  console.log(
+    `fabricator: ${out} robots walked out in 60 s while the others were killed every 2 s; ran out of scrap: ${starved}; scrap left ${f(r.systems.node('fabricator').scrap)}, pile ${f(r.systems.node('scrap_hold').scrap)}`,
+  );
+  if (out < 3) fail('the fabricator does not send robots out');
 }
 
 // ---- 4. a shared game: the page's mirror builds the same rooms from the map's name, and follows which doors are shut
@@ -243,14 +342,15 @@ for (const players of [1, 2]) {
     m.map.walls.length === s.map.walls.length &&
     [...m.machines.keys()].join() === [...s.machines.keys()].join() &&
     m.map.doors.every((d, i) => d.locked === s.map.doors[i].locked);
-  s.unlock('cage_door');
-  s.step();
+  s.systems.set('breaker', 'on', 0); // the cage door is held by the breaker's power
+  for (let k = 0; k < 40; k++) s.step();
   send();
-  const open = !m.map.doors.find(d => d.id === 'cage_door').locked;
+  const open = !m.map.doors.find(d => d.id === 'cage_door').locked,
+    sysSame = JSON.stringify(m.systems && m.systems.snapshot()) === JSON.stringify(s.systems.snapshot());
   console.log(
-    `\nmirror: map ${m.map ? m.map.name : 'none'}, ${m.map ? m.map.walls.length : 0} wall boxes, ${m.machines.size} machines, same as the host: ${!!same}; cage door opened on the page: ${open}`,
+    `\nmirror: map ${m.map ? m.map.name : 'none'}, ${m.map ? m.map.walls.length : 0} wall boxes, ${m.machines.size} machines, same as the host: ${!!same}; cage door opened on the page: ${open}; systems the same: ${sysSame}`,
   );
-  if (!same || !open) fail('the mirror does not build the same rooms');
+  if (!same || !open || !sysSame) fail('the mirror does not build the same rooms or systems');
 }
 
 // ---- 5. cost per step: the same fight in the arena and in the ship

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "notes": "The ship's systems for Alpha 0.1. Units: power in units (the reactor makes 100 at full), coolant as a fraction of what the reactor needs, scrap in pieces, gravity in multiples of normal gravity, times in seconds, hp in hit points. Power is handed out by the breaker strictly in order of importance: room priority first (higher goes first), then the node's own priority inside the room. The pump is wired straight to the reactor and comes first, so a weak reactor always keeps cooling itself; only a nearly dead reactor starts to starve its own pump. When the reactor runs hot it throttles down to its floor, which is just enough for the pump and the whole fabrication bay, so the shaft's gravity device goes dark first and the cargo hold's charger second. A node switched off draws no power, which frees it for others; a broken one still draws (its line stays live), so breaking a machine does not by itself feed the ones below it. Important machines are hard to break on purpose: the reactor is sealed (cannot be damaged in the alpha); the pump, breaker and gravity device have far more health and armour (hits no stronger than armour do nothing, stronger ones lose that much), and each sits under a powered shield machine that soaks every hit until its charge runs out, then recharges after a short calm. To get through, out-damage the recharge, wreck the shield machine (itself armoured), or cut its power. In the rooms they are also walled off behind locked doors and guarded. Damage is in the same units as the weapons' HARM table (src/arms.js): a sword swing 6, a thrust 11, a mallet blow 9, a laser bolt 1.7, a mine 7; the giant has 200. A continuous beam should be summed over a quarter second into one hit, or armour would stop it entirely.",
+  "notes": "The ship's systems for Alpha 0.1. Units: power in units (the reactor makes 100 at full), coolant as a fraction of what the reactor needs, scrap in pieces, gravity in multiples of normal gravity, times in seconds, hp in hit points. Power is handed out by the breaker strictly in order of importance: room priority first (higher goes first), then the node's own priority inside the room. The pump is wired straight to the reactor and comes first, so a weak reactor always keeps cooling itself; only a nearly dead reactor starts to starve its own pump. When the reactor runs hot it throttles down to its floor, which is just enough for the pump and the whole fabrication bay, so the shaft's gravity device goes dark first and the cargo hold's charger second. A node switched off draws no power, which frees it for others; a broken one still draws (its line stays live), so breaking a machine does not by itself feed the ones below it. Important machines are hard to break on purpose: the reactor is sealed (cannot be damaged in the alpha); the pump, breaker and gravity device have far more health and armour (hits no stronger than armour do nothing, stronger ones lose that much), and each sits under a powered shield machine that soaks every hit until its charge runs out, then recharges after a short calm. To get through, out-damage the recharge, wreck the shield machine (itself armoured), or cut its power. In the rooms they are also walled off and guarded. Locked doors are machines too: a door stays shut while the machine it depends on works (lock_chamber for the reactor chamber, the breaker for the gravity cage), and a door has health and armour of its own, so it can be forced. There are no access cards. Damage is in the same units as the weapons' HARM table (src/arms.js): a sword swing 6, a thrust 11, a mallet blow 9, a laser bolt 1.7, a mine 7; the giant has 200. A continuous beam should be summed over a quarter second into one hit, or armour would stop it entirely.",
   "tick": 0.1,
   "down": [0, -1, 0],
   "patch": {
@@ -81,14 +81,32 @@
       "room": "reactor_room",
       "hp": 60,
       "armor": 4,
-      "need": 10,
+      "need": 8,
       "priority": 3,
-      "covers": ["pump", "breaker"],
+      "covers": ["pump", "breaker", "lock_chamber"],
       "strength": 60,
       "regen": 8,
       "delay": 2,
       "fade": 1,
       "notes": "A shield over the pump and the breaker. Soaks every hit on them until its charge (strength) runs out; recharges at regen a second after delay seconds without a hit; fades at once without power. Armoured itself."
+    },
+    {
+      "id": "lock_chamber",
+      "kind": "lock",
+      "room": "reactor_room",
+      "hp": 50,
+      "armor": 4,
+      "need": 2,
+      "priority": 4,
+      "notes": "Holds the chamber door shut while it has power. Break it, or cut the breaker, and the door opens. Covered by shield_reactor."
+    },
+    {
+      "id": "chamber_door",
+      "kind": "door",
+      "room": "reactor_room",
+      "hp": 220,
+      "armor": 6,
+      "notes": "The chamber door itself. It can be forced: slow, loud, and only heavy blows get through its armour."
     },
     {
       "id": "fabricator",
@@ -150,6 +168,14 @@
       "delay": 2,
       "fade": 1,
       "notes": "A shield over the gravity device. Shed with the shaft, so a ship already in trouble leaves the device open."
+    },
+    {
+      "id": "cage_door",
+      "kind": "door",
+      "room": "shaft",
+      "hp": 160,
+      "armor": 5,
+      "notes": "The gravity cage door. Held shut by the breaker's power; it can also be forced."
     },
     {
       "id": "charger_hold",
@@ -249,7 +275,7 @@
       "from": "breaker",
       "to": "shield_reactor",
       "flow": "power",
-      "capacity": 10
+      "capacity": 8
     },
     {
       "from": "breaker",
@@ -272,6 +298,18 @@
     {
       "from": "shield_shaft",
       "to": "gravity_device",
+      "flow": "shield",
+      "capacity": 1
+    },
+    {
+      "from": "breaker",
+      "to": "lock_chamber",
+      "flow": "power",
+      "capacity": 2
+    },
+    {
+      "from": "shield_reactor",
+      "to": "lock_chamber",
       "flow": "shield",
       "capacity": 1
     }

@@ -175,7 +175,7 @@
       "rooms": ["reactor_room", "reactor_chamber"],
       "at": [-5.5, -18],
       "width": 2,
-      "lock": { "kind": "card", "card": "reactor_access" }
+      "lock": { "kind": "power", "node": "lock_chamber" }
     },
     {
       "id": "cage_door",
@@ -186,6 +186,30 @@
     }
   ],
   "machines": [
+    {
+      "id": "shield_reactor",
+      "kind": "shield",
+      "room": "reactor_room",
+      "at": [-4.2, -14.2],
+      "size": [1.4, 2.4, 1.4],
+      "facing": 90
+    },
+    {
+      "id": "lock_chamber",
+      "kind": "lock",
+      "room": "reactor_room",
+      "at": [-4.5, -20.4],
+      "size": [0.8, 1.6, 1],
+      "facing": 90
+    },
+    {
+      "id": "shield_shaft",
+      "kind": "shield",
+      "room": "shaft",
+      "at": [16.2, 3.2],
+      "size": [1.2, 2.4, 1.2],
+      "facing": 270
+    },
     { "id": "reactor", "kind": "reactor", "room": "reactor_core", "at": [4, -29], "size": [5, 6, 5], "facing": 0 },
     { "id": "pump", "kind": "pump", "room": "reactor_chamber", "at": [-9.5, -22], "size": [3, 1.8, 2], "facing": 0 },
     {

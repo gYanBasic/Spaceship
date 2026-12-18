@@ -12,7 +12,7 @@ const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v)),
   BANDS = [0.75, 0.5, 0.25], // health levels that make a "damaged" event when crossed on the way down
   OFF_BELOW = 0.5, // a node or room counts as having lost power below this fraction
   ON_ABOVE = 0.95, // and as having it back above this one (the gap stops flicker)
-  NEEDS_POWER = { pump: 1, charger: 1, station: 1, fabricator: 1, gravity: 1, shield: 1 };
+  NEEDS_POWER = { pump: 1, charger: 1, station: 1, fabricator: 1, gravity: 1, shield: 1, lock: 1 };
 
 export class Systems {
   #nodes = new Map(); // id -> node: its data (d) and its live state
