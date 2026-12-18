@@ -9,7 +9,7 @@ use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
 use sim::drive::hip;
 use sim::{Cfg, Event};
 
-use super::input::{self, Clock, GUNS, Lit, Pointer, arm_of, fresh, stroke_now};
+use super::input::{self, Clock, GUNS, Lit, Pointer, arm_of, stroke_now};
 use super::overlay::{FLOWS, Flows, SHIELD_COLOR};
 use super::{Game, Play};
 
@@ -230,7 +230,6 @@ pub struct Story {
     last_at: f64,
     /// the real clock, set each frame
     pub now: f64,
-    seen: usize,
 }
 
 impl Story {
@@ -494,12 +493,11 @@ fn tell(time: Res<Time<Real>>, game: Res<Game>, mut story: ResMut<Story>) {
     let me = game.me;
     let arm = arm_of(&game);
     let held = game.sim.crew.get(me).map_or(0.0, |c| c.f.held);
-    let mut seen = story.seen;
-    let lines: Vec<String> = fresh(&game.sim.events, &mut seen)
+    let lines: Vec<String> = game
+        .events
         .iter()
         .filter_map(|e| line_for(e, me, arm, held))
         .collect();
-    story.seen = seen;
     let t = game.sim.time;
     for l in lines {
         story.say(&l, t);

@@ -15,7 +15,7 @@ use bevy::window::PrimaryWindow;
 use sim::core::{Owner, PartId};
 use sim::drive::{hip, q_skill};
 use sim::math::{Q4, V3};
-use sim::{Cfg, Event, Sim};
+use sim::{Cfg, Sim};
 
 use super::overlay::Flows;
 use super::ui::{Panels, Story, UiWants};
@@ -77,7 +77,6 @@ pub struct Clock {
     hold: f64,
     after: f64,
     freeze: f64,
-    seen: usize,
 }
 
 impl Default for Clock {
@@ -88,7 +87,6 @@ impl Default for Clock {
             hold: 0.0,
             after: 0.0,
             freeze: 0.0,
-            seen: 0,
         }
     }
 }
@@ -111,17 +109,6 @@ impl Plugin for InputPlugin {
             .init_resource::<Flows>()
             .add_systems(Update, (keys, steer, clock).chain().in_set(Play::Input));
     }
-}
-
-/// The events not read yet by this reader, out of the sim's list (STAND-IN until the play module hands out each
-/// frame's events: the list is never drained here, so a reader keeps its own place in it).
-pub fn fresh<'a>(events: &'a [Event], seen: &mut usize) -> &'a [Event] {
-    if events.len() < *seen {
-        *seen = 0;
-    }
-    let out = &events[*seen..];
-    *seen = events.len();
-    out
 }
 
 // ---------------------------------------------------------------- what the keys and buttons do
@@ -162,7 +149,6 @@ pub fn reset(game: &mut Game, story: &mut Story, clock: &mut Clock, pointer: &mu
     story.clear();
     clock.scale = 1.0;
     clock.hold = 0.0;
-    clock.seen = 0;
     pointer.hover = None;
     pointer.lock = None;
     pointer.at = None;
@@ -591,7 +577,7 @@ fn clock(
     let g = &mut *game;
     let c = &mut *clock;
     // the events since the last frame: impacts freeze the picture a moment
-    for e in fresh(&g.sim.events, &mut c.seen) {
+    for e in &g.events {
         match e.kind {
             "meet" => c.freeze = 0.06,
             "zdie" => c.freeze = c.freeze.max(0.035),

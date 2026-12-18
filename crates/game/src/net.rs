@@ -137,9 +137,6 @@ pub struct Hosting {
     pub slots: Vec<Option<Slot>>,
     /// the step the last messages went out at
     pub last: u64,
-    /// how many of `sim.events` were already there at the end of the last frame (so each is passed on once, whether
-    /// or not something else drains them)
-    pub mark: usize,
     /// players turned away, and when to let go of them (after the line saying why has had time to arrive)
     pub turned: Vec<(ClientId, f64)>,
     /// steps and their cost since the last report
@@ -260,7 +257,6 @@ fn host_receive(
         for s in host.slots.iter_mut().flatten() {
             s.seen.forget();
         }
-        host.mark = 0;
         host.last = g.sim.tick;
     }
 }
@@ -274,15 +270,11 @@ fn host_send(
     time: Res<Time<Real>>,
 ) {
     let h = &mut *host;
-    let sim = &mut game.sim;
-    if sim.events.len() < h.mark {
-        h.mark = 0; // drained (or the sim was reset) since
-    }
-    let fresh = &sim.events[h.mark..];
+    let g = &mut *game;
     for s in h.slots.iter_mut().flatten() {
-        s.events.extend_from_slice(fresh);
+        s.events.extend_from_slice(&g.events);
     }
-    h.mark = sim.events.len();
+    let sim = &mut g.sim;
     if sim.tick < h.last {
         h.last = sim.tick;
     }
@@ -343,11 +335,6 @@ fn report(h: &mut Hosting, sim: &Sim, time: &Time<Real>) {
         s.bytes = 0;
         s.sent = 0;
     }
-}
-
-/// The end of the frame: whatever is in `sim.events` now has been passed on.
-fn host_mark(mut host: ResMut<Hosting>, game: Res<Game>) {
-    host.mark = game.sim.events.len();
 }
 
 // ================================================================ player
@@ -555,8 +542,7 @@ impl Plugin for NetPlugin {
                             host_send.after(Play::Step).before(Play::Sync),
                         )
                             .run_if(resource_exists::<Game>),
-                    )
-                    .add_systems(Last, host_mark.run_if(resource_exists::<Game>));
+                    );
             }
             NetMode::Join { addr } => {
                 if let Err(e) = start_join(&addr, app) {

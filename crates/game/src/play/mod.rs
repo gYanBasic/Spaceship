@@ -11,7 +11,7 @@
 //! your report instead of editing it.
 use bevy::prelude::*;
 use sim::drive::{Driver, Held};
-use sim::{Cfg, Sim};
+use sim::{Cfg, Event, Sim};
 
 pub mod arms;
 pub mod conduits;
@@ -39,6 +39,10 @@ pub struct Game {
     pub paused: bool,
     /// the page's speed slider: 1 is real time
     pub speed: f64,
+    /// what happened in this frame's sim steps, taken out of `sim.events` after each step. Every reader (sound,
+    /// story lines, the clock, the network) reads this list; it holds until the next frame's steps begin, so a
+    /// system in `Play::Input` sees the last frame's events and one in `Play::Sync`/`Play::Draw` this frame's.
+    pub events: Vec<Event>,
 }
 
 impl Game {
@@ -53,6 +57,7 @@ impl Game {
             owed: 0.0,
             paused: false,
             speed: 1.0,
+            events: Vec::new(),
         }
     }
 }
@@ -101,6 +106,7 @@ fn step(time: Res<Time>, mut game: ResMut<Game>) {
         return;
     }
     let g = &mut *game;
+    g.events.clear();
     g.owed = (g.owed + time.delta_secs_f64() * g.speed).min(sim::core::DT * 8.0);
     while g.owed >= sim::core::DT {
         g.owed -= sim::core::DT;
@@ -110,5 +116,6 @@ fn step(time: Res<Time>, mut game: ResMut<Game>) {
         }
         g.sim.bind(g.me);
         g.sim.step();
+        g.events.append(&mut g.sim.events);
     }
 }
