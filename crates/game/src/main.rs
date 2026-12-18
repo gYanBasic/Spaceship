@@ -6,6 +6,10 @@
 //!   game --host [port]                     play, and let others join (UDP, port 8080 unless given)
 //!   game --join <host[:port]>              join someone's game: their game runs the fight, this window shows it
 //!   game --mute                            no sound (for test runs)
+//!   game --join <addr> --bot               a scripted player (walks at the giant and attacks; with --arm, that weapon)
+//!   game --host|--join .. --shots <dir>    pictures of the window from the app (4 over --secs seconds, 20 unless
+//!                                          given; a player counts from the host's first message), then exit
+//!   (a player sees the great hall or the deep room only if started with the same --map as the host)
 //! Looking (the great hall's look test):
 //!   game --place hall|deep                 a free camera in the great hall or the deep room
 //!   game --place hall --shots <dir>        fixed views saved as PNGs (and frame times), then exit
@@ -15,8 +19,11 @@ use bevy::{
 };
 use game::{
     hall::{Place, PlacesPlugin},
-    net::{NetMode, NetPlugin, PORT},
-    play::{PlayPlugin, Start, input::play_cfg},
+    net::{NetMode, NetPlugin, NetShots, PORT},
+    play::{
+        PlayPlugin, Start,
+        input::{Script, play_cfg},
+    },
     sound::SoundBank,
     viewer::{ViewerArgs, ViewerPlugin},
 };
@@ -29,6 +36,8 @@ enum Run {
         arm: Option<String>,
         net: NetMode,
         mute: bool,
+        bot: bool,
+        shots: Option<NetShots>,
     },
     Look(ViewerArgs),
 }
@@ -42,6 +51,7 @@ fn parse() -> Run {
         off: Vec::new(),
     };
     let (mut looking, mut map, mut arm, mut net, mut mute) = (false, None, None, NetMode::Solo, false);
+    let (mut bot, mut secs) = (false, 20.0);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -55,6 +65,12 @@ fn parse() -> Run {
                 i += 1;
                 continue;
             }
+            "--bot" => {
+                bot = true;
+                i += 1;
+                continue;
+            }
+            "--secs" => secs = value.as_deref().and_then(|v| v.parse().ok()).unwrap_or(secs),
             "--map" => map = value,
             "--arm" => arm = value,
             "--host" => {
@@ -72,10 +88,7 @@ fn parse() -> Run {
                     _ => Place::Hall,
                 };
             }
-            "--shots" => {
-                looking = true;
-                look.shots = value.map(PathBuf::from);
-            }
+            "--shots" => look.shots = value.map(PathBuf::from),
             "--only" => look.only = value.unwrap_or_default().split(',').map(str::to_string).collect(),
             "--off" => look.off = value.unwrap_or_default().split(',').map(str::to_string).collect(),
             "--tonemap" => {
@@ -95,10 +108,19 @@ fn parse() -> Run {
         }
         i += if took { 2 } else { 1 };
     }
-    if looking {
+    // --shots alone is the look test's; with --host or --join, the shared game's
+    if looking || (look.shots.is_some() && net == NetMode::Solo) {
         Run::Look(look)
     } else {
-        Run::Play { map, arm, net, mute }
+        let shots = look.shots.map(|d| NetShots::new(d, secs));
+        Run::Play {
+            map,
+            arm,
+            net,
+            mute,
+            bot,
+            shots,
+        }
     }
 }
 
@@ -121,11 +143,20 @@ fn window(title: &str, free_running: bool) -> WindowPlugin {
 
 fn main() -> AppExit {
     match parse() {
-        Run::Play { map, arm, net, mute } => {
+        Run::Play {
+            map,
+            arm,
+            net,
+            mute,
+            bot,
+            shots,
+        } => {
             let mut cfg = play_cfg();
             if let Some(m) = map {
                 cfg.map = m;
             }
+            let mut script = Script::new(arm.clone());
+            script.on = bot;
             cfg.arm = arm;
             // the robots and the giant still assume ground at y = 0, so none in the places (as examples/play.rs)
             if cfg.map == "deep" || cfg.map == "hall" {
@@ -137,6 +168,11 @@ fn main() -> AppExit {
                 NetMode::Join { addr } => format!("VoxelClash: joined {addr}"),
             };
             let mut app = App::new();
+            if let Some(s) = shots {
+                std::fs::create_dir_all(&s.dir).expect("make the shots folder");
+                app.insert_resource(s);
+            }
+            app.insert_resource(script);
             if mute {
                 app.add_systems(Startup, |mut bank: ResMut<SoundBank>| bank.muted = true);
             }

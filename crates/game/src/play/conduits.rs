@@ -21,6 +21,7 @@ use sim::math::V3;
 use super::ship::ShipScene;
 use super::ship::paint::{self, Bx, Dice, MeshBuf, Rgb, hex, lerp, scale};
 use super::{Game, Play};
+use crate::net::{Live, Shared};
 
 /// One area style's look. finish: tidy or rough.
 pub struct Look {
@@ -761,6 +762,7 @@ struct Laid {
 fn build(
     mut commands: Commands,
     game: Res<Game>,
+    shared: Option<Res<Shared>>,
     ship: Res<ShipScene>,
     mut scene: ResMut<ConduitScene>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -778,7 +780,8 @@ fn build(
     if scene.c.is_some() || name.is_none() {
         return;
     }
-    let (Some(map), Some(sys), Some(ship_root)) = (game.sim.map.as_ref(), game.sim.systems.as_ref(), ship.root) else {
+    let live = Live::of(&game, shared.as_deref());
+    let (Some(map), Some(sys), Some(ship_root)) = (live.map(), live.systems(), ship.root) else {
         return;
     };
     let c = conduits_for(map, &sys.links());
@@ -909,12 +912,14 @@ fn build(
 fn update(
     time: Res<Time>,
     game: Res<Game>,
+    shared: Option<Res<Shared>>,
     mut scene: ResMut<ConduitScene>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut items: Query<(&mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
-    let (Some(sys), Some(c)) = (game.sim.systems.as_ref(), scene.c.clone()) else {
+    let live = Live::of(&game, shared.as_deref());
+    let (Some(sys), Some(c)) = (live.systems(), scene.c.clone()) else {
         return;
     };
     let dt = time.delta_secs_f64();

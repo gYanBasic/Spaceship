@@ -9,17 +9,27 @@
 //!   Tab tuning panel. The camera's keys (middle drag, wheel, V) and the look (L) belong to the view.
 //! The slow motion of main.js `tick` is here too: Shift, a short beat of slow motion as the fighter and the giant
 //! meet, and a freeze on impact, all through `Game::speed`.
+//!
+//! A player in someone else's game (main.js with NET): what is held down goes into `net::NetInput::intent` instead,
+//! with the parts under the mouse named by their ids in the host's game (picked from the mirror, which has no physics:
+//! the middle of the part stands in for the exact point); presses go into `NetInput::presses`, and weapon, stroke,
+//! gravity, new monster and reset go to the host as commands. Pause and the places are for one player. There is no
+//! slow motion: the host's clock runs the fight. While playing in someone else's game, `Pointer`'s parts are
+//! `PartId(id on the wire)` and a marked robot is `MobId(its Mob::id)`, as play::view::sync keys them.
+//! `Script` (main.rs `--bot`): a small scripted player for test runs in someone else's game.
 use bevy::input::mouse::MouseButton;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use sim::core::{Owner, PartId};
+use sim::core::{MobId, Owner, PartId};
 use sim::drive::{hip, q_skill};
 use sim::math::{Q4, V3};
+use sim::net::{Intent, MPart, Mirror};
 use sim::{Cfg, Sim};
 
 use super::overlay::Flows;
 use super::ui::{Panels, Story, UiWants};
 use super::{Game, Play};
+use crate::net::{Live, NetInput, Shared};
 
 /// What attacks go for: a robot, or the giant as a whole (the view outlines it; view.js `marked`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +87,8 @@ pub struct Clock {
     hold: f64,
     after: f64,
     freeze: f64,
+    /// the gravity asked for last (a player in someone else's game cannot read the host's throttle: main.js `gWant`)
+    pub g_want: f64,
 }
 
 impl Default for Clock {
@@ -87,6 +99,28 @@ impl Default for Clock {
             hold: 0.0,
             after: 0.0,
             freeze: 0.0,
+            g_want: 1.0,
+        }
+    }
+}
+
+/// A small scripted player for test runs in someone else's game (main.rs `--bot`): it takes `arm` once the host's
+/// game arrives, walks at the giant (or the nearest robot once the giant is down), aims at it and attacks now and then.
+#[derive(Resource, Default, Clone, Debug)]
+pub struct Script {
+    pub on: bool,
+    pub arm: Option<String>,
+    armed: bool,
+    next: f64,
+}
+
+impl Script {
+    /// A scripted player, on, taking `arm` once the host's game arrives.
+    pub fn new(arm: Option<String>) -> Script {
+        Script {
+            on: true,
+            arm,
+            ..Script::default()
         }
     }
 }
@@ -107,7 +141,8 @@ impl Plugin for InputPlugin {
             .init_resource::<Story>()
             .init_resource::<Panels>()
             .init_resource::<Flows>()
-            .add_systems(Update, (keys, steer, clock).chain().in_set(Play::Input));
+            .init_resource::<Script>()
+            .add_systems(Update, (keys, steer, script, clock).chain().in_set(Play::Input));
     }
 }
 
@@ -250,6 +285,86 @@ pub fn press(game: &mut Game, pointer: &mut Pointer, lit: &mut Lit, pressed: &mu
     pressed.0.push(k);
 }
 
+// ---------------------------------------------------------------- in someone else's game
+
+/// What a key or button does in someone else's game: the same as main.js with NET, which sent it to the host.
+pub mod net {
+    use super::*;
+
+    /// A weapon: the host equips it.
+    pub fn equip(input: &mut NetInput, k: &str) {
+        input.cmds.push(("equip".into(), serde_json::json!(k)));
+    }
+    /// F: the next stroke, sent; the line is said here.
+    pub fn stroke(input: &mut NetInput, live: Live, story: &mut Story) {
+        let all = ["auto", "across", "down"];
+        let now = live.stroke();
+        let i = all.iter().position(|s| *s == now).unwrap_or(0);
+        let k = all[(i + 1) % 3];
+        input.cmds.push(("stroke".into(), serde_json::json!(k)));
+        story.say(
+            match k {
+                "auto" => "Picks the swing by itself",
+                "across" => "Always swings sideways",
+                _ => "Always swings downward",
+            },
+            live.time(),
+        );
+    }
+    /// G: the next gravity after the one asked for last.
+    pub fn gravity(input: &mut NetInput, live: Live, clock: &mut Clock, story: &mut Story) {
+        let steps = [1.0, 0.5, 0.2, 0.0, 1.5];
+        let i = steps
+            .iter()
+            .position(|g| (g - clock.g_want).abs() < 0.01)
+            .map_or(0, |i| i + 1);
+        let next = steps[i % steps.len()];
+        clock.g_want = next;
+        input.cmds.push(("gravity".into(), serde_json::json!(next)));
+        let tail = if live.systems().is_some() {
+            ": the engine throttle moves, the field follows"
+        } else {
+            ""
+        };
+        story.say(&format!("Gravity {}%{tail}", (next * 100.0).round()), live.time());
+    }
+    /// The places are for one player for now.
+    pub fn places(live: Live, story: &mut Story) {
+        story.say("These places are for one player for now", live.time());
+    }
+    pub fn respawn(input: &mut NetInput) {
+        input.cmds.push(("respawn".into(), serde_json::Value::Null));
+    }
+    pub fn reset(input: &mut NetInput) {
+        input.cmds.push(("reset".into(), serde_json::Value::Null));
+    }
+    /// What the monster answers with: the host's setting.
+    pub fn foe(input: &mut NetInput, k: &str) {
+        input.cmds.push(("foe".into(), serde_json::json!(k)));
+    }
+    /// A key or button pressed once, for the host to press (main.js `use`).
+    pub fn press(
+        input: &mut NetInput,
+        live: Live,
+        pointer: &mut Pointer,
+        lit: &mut Lit,
+        pressed: &mut Pressed,
+        k: &'static str,
+        now: f64,
+    ) {
+        if k == "q" && q_skill(live.arm()).is_none() {
+            return;
+        }
+        if pointer.hover.is_some() && k != "dodge" && k != "jump" {
+            pointer.lock = pointer.hover;
+            pointer.lock_end = live.time() + 0.25;
+        }
+        input.presses.push((k.to_string(), pointer.rmb));
+        lit.flash(k, now);
+        pressed.0.push(k);
+    }
+}
+
 // ---------------------------------------------------------------- the systems
 
 /// The key and button presses of this frame (main.js keydown and mousedown).
@@ -267,10 +382,26 @@ fn keys(
     mut clock: ResMut<Clock>,
     mut panels: ResMut<Panels>,
     mut flows: ResMut<Flows>,
+    shared: Option<Res<Shared>>,
+    input: Option<ResMut<NetInput>>,
 ) {
     pressed.0.clear();
     let now = time.elapsed_secs_f64();
     let wants = wants.map(|w| *w).unwrap_or_default();
+    if let (Some(sh), Some(mut input)) = (shared.as_deref(), input) {
+        let live = Live::Net(&sh.mirror);
+        keys_net(
+            live,
+            &mut input,
+            keys.as_deref(),
+            mouse.as_deref(),
+            wants,
+            now,
+            (&mut pointer, &mut lit, &mut pressed),
+            (&mut story, &mut clock, &mut panels, &mut flows),
+        );
+        return;
+    }
     let g = &mut *game;
     if let Some(keys) = keys.as_deref()
         && !wants.keyboard
@@ -348,6 +479,90 @@ fn keys(
         }
     }
     lit.block = pointer.rmb && !hip(arm_of(g));
+}
+
+/// The keys and buttons in someone else's game (main.js keydown and mousedown with NET).
+#[allow(clippy::too_many_arguments)]
+fn keys_net(
+    live: Live,
+    input: &mut NetInput,
+    keys: Option<&ButtonInput<KeyCode>>,
+    mouse: Option<&ButtonInput<MouseButton>>,
+    wants: UiWants,
+    now: f64,
+    (pointer, lit, pressed): (&mut Pointer, &mut Lit, &mut Pressed),
+    (story, clock, panels, flows): (&mut Story, &mut Clock, &mut Panels, &mut Flows),
+) {
+    if let Some(keys) = keys
+        && !wants.keyboard
+    {
+        let hit = |k: KeyCode| keys.just_pressed(k);
+        for (code, k) in [
+            (KeyCode::Space, "jump"),
+            (KeyCode::KeyC, "dodge"),
+            (KeyCode::KeyQ, "q"),
+            (KeyCode::KeyE, "bash"),
+        ] {
+            if hit(code) {
+                net::press(input, live, pointer, lit, pressed, k, now);
+            }
+        }
+        if hit(KeyCode::KeyG) {
+            net::gravity(input, live, clock, story);
+        }
+        if hit(KeyCode::KeyF) {
+            net::stroke(input, live, story);
+        }
+        for (i, k) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4]
+            .into_iter()
+            .enumerate()
+        {
+            if hit(k) {
+                net::equip(input, GUNS[i]);
+            }
+        }
+        if hit(KeyCode::KeyX) {
+            let i = GUNS.iter().position(|a| *a == live.arm()).unwrap_or(0);
+            net::equip(input, GUNS[(i + 1) % GUNS.len()]);
+        }
+        if hit(KeyCode::KeyR) {
+            net::reset(input);
+        }
+        if hit(KeyCode::KeyT) {
+            net::respawn(input);
+        }
+        // P: the host's clock runs the fight, so no pause here
+        if hit(KeyCode::KeyO) {
+            flows.on = !flows.on;
+            if flows.on && live.map().is_none() {
+                story.say("Systems show in the ship only", live.time());
+            }
+        }
+        if hit(KeyCode::KeyK) {
+            net::places(live, story);
+        }
+        if hit(KeyCode::Tab) {
+            panels.tuning = !panels.tuning;
+        }
+    }
+    if let Some(mouse) = mouse {
+        if !wants.pointer {
+            if mouse.just_pressed(MouseButton::Left) {
+                pointer.lmb = true;
+                net::press(input, live, pointer, lit, pressed, "attack", now);
+            }
+            if mouse.just_pressed(MouseButton::Right) {
+                pointer.rmb = true;
+            }
+        }
+        if mouse.just_released(MouseButton::Left) || !mouse.pressed(MouseButton::Left) {
+            pointer.lmb = false;
+        }
+        if mouse.just_released(MouseButton::Right) || !mouse.pressed(MouseButton::Right) {
+            pointer.rmb = false;
+        }
+    }
+    lit.block = pointer.rmb && !hip(live.arm());
 }
 
 /// The camera's ray through a point of the window (logical pixels), worked out from the camera's place and its
@@ -436,6 +651,221 @@ pub fn pick(sim: &Sim, origin: V3, dir: V3) -> (Option<PartId>, Option<V3>) {
     (best, at)
 }
 
+/// A part of the mirror the mouse can mark: a living robot's own part, or the standing giant's (main.js `live`).
+fn live_net(m: &Mirror, p: &MPart) -> bool {
+    match p.z {
+        Some(z) => m
+            .mob_map
+            .get(&z)
+            .is_some_and(|r| r.alive && r.parts.iter().any(|(k, id)| *k == p.role && *id == p.id)),
+        None => m.monster.alive && p.on && !(p.limb && !p.attached),
+    }
+}
+
+/// The part of the giant or a robot under the mouse ray in the mirror (main.js `pick` on a player's page), and the
+/// middle of that part (the mirror has no physics to cast against).
+pub fn pick_net(m: &Mirror, origin: V3, dir: V3) -> (Option<u32>, Option<V3>) {
+    let mut best: Option<&MPart> = None;
+    let mut bd = 1e9;
+    for p in m.iter() {
+        let ok = match p.z {
+            Some(_) => live_net(m, p),
+            None => p.owner == Owner::M && live_net(m, p),
+        };
+        if !ok {
+            continue;
+        }
+        let inv: Q4 = p.q.invert();
+        let o = (origin - p.p).apply_quaternion(inv);
+        let d = dir.apply_quaternion(inv);
+        let g = if p.z.is_some() { 0.2 } else { 0.12 };
+        let (h, mid) = (p.b.half, p.b.mid);
+        let (mut t0, mut t1) = (0.0f64, f64::INFINITY);
+        let mut hit = true;
+        for i in 0..3 {
+            let (oi, di) = (o.get_component(i), d.get_component(i));
+            let (lo, hi) = (mid[i] - h[i] - g, mid[i] + h[i] + g);
+            if di.abs() < 1e-12 {
+                if oi < lo || oi > hi {
+                    hit = false;
+                    break;
+                }
+            } else {
+                let (a, b) = ((lo - oi) / di, (hi - oi) / di);
+                t0 = t0.max(a.min(b));
+                t1 = t1.min(a.max(b));
+            }
+        }
+        if !hit || t0 > t1 {
+            continue;
+        }
+        if t0 < bd {
+            bd = t0;
+            best = Some(p);
+        }
+    }
+    (best.map(|p| p.id), best.map(|p| p.world(V3::from_array(p.b.mid))))
+}
+
+/// What is held down in someone else's game, into `NetInput::intent` (main.js `steer` with NET). wish: from the keys,
+/// already turned with the camera; ray: the mouse's, if it is over the window.
+fn steer_net(
+    m: &Mirror,
+    mut wish: V3,
+    ray: Option<(Vec3, Vec3)>,
+    key_e: bool,
+    pointer: &mut Pointer,
+    input: &mut NetInput,
+    lit: &mut Lit,
+) {
+    input.own = true;
+    let Some(f) = m.crew.get(m.me).map(|c| &c.f).filter(|_| m.ready) else {
+        return;
+    };
+    let pos = f.pos;
+    if m.map_name == "arena" && pos.length() > 22.0 && wish.dot(pos) > 0.0 {
+        wish = V3::ZERO; // the arena's edge; in the ship the walls do this, the deep room and the hall have their own
+    }
+    let floor = 0.6 + f.gy;
+    if let Some((o, d)) = ray
+        && d.y.abs() > 1e-6
+    {
+        let t = (floor as f32 - o.y) / d.y;
+        if t > 0.0 {
+            pointer.aim = v3(o + d * t);
+        }
+    }
+    let part = |id: PartId| m.part(id.0);
+    if m.monster.alive || !m.mobs.is_empty() {
+        let (h, at) = match ray {
+            Some((o, d)) => pick_net(m, v3(o), v3(d)),
+            None => (None, None),
+        };
+        let busy = [
+            "windup", "swing", "crouch", "leap", "brace", "bash", "charge", "draw", "thrust",
+        ]
+        .contains(&f.mode.as_str());
+        if let Some(lk) = pointer.lock
+            && ((pointer.lmb && !pointer.rmb) || m.time < pointer.lock_end || busy)
+        {
+            if !part(lk).is_some_and(|p| live_net(m, p)) {
+                pointer.lock = if part(lk).is_none_or(|p| p.z.is_some()) || !m.monster.alive {
+                    None
+                } else {
+                    m.monster.body.map(PartId)
+                };
+            }
+        } else {
+            pointer.lock = None;
+        }
+        pointer.hover = h.map(PartId);
+        pointer.at = at;
+    } else {
+        pointer.hover = None;
+        pointer.lock = None;
+        pointer.at = None;
+    }
+    let gun = f.arm == "gun";
+    let t = pointer.lock.or(pointer.hover);
+    let on = if gun { pointer.hover } else { t };
+    pointer.marked = t.and_then(part).map(|p| match p.z {
+        Some(z) => Marked::Robot(MobId(z)),
+        None => Marked::Giant,
+    });
+    let held = key_e || (pointer.lmb && pointer.rmb && f.arm == "sword");
+    // the part to keep in mind: a robot's, a giant's limb low enough to reach, else the giant's body
+    let mark = match t.and_then(part) {
+        Some(p) if p.z.is_some() => Some(p.id),
+        Some(p) if p.limb && p.world(V3::from_array(p.b.mid)).y < 3.4 => Some(p.id),
+        _ => m.monster.body,
+    };
+    input.intent = Intent {
+        wish: Some(wish.to_array()),
+        aim: Some(pointer.aim.to_array()),
+        at: pointer.at.map(|v| v.to_array()),
+        on: on.map_or(0, |p| p.0),
+        mark: mark.unwrap_or(0),
+        hover: pointer.hover.map_or(0, |p| p.0),
+        rmb: pointer.rmb,
+        lmb: pointer.lmb,
+        held,
+    };
+    lit.bash = held;
+}
+
+/// The scripted player (`Script`): in someone else's game, once the host's game has arrived.
+fn script(
+    time: Res<Time<Real>>,
+    shared: Option<Res<Shared>>,
+    input: Option<ResMut<NetInput>>,
+    mut s: ResMut<Script>,
+    mut pointer: ResMut<Pointer>,
+    mut lit: ResMut<Lit>,
+    mut pressed: ResMut<Pressed>,
+) {
+    let (Some(sh), Some(mut input)) = (shared, input) else {
+        return;
+    };
+    let m = &sh.mirror;
+    if !s.on || !m.ready || m.me >= m.crew.len() {
+        return;
+    }
+    if !s.armed {
+        s.armed = true;
+        if let Some(a) = s.arm.clone() {
+            net::equip(&mut input, &a);
+        }
+    }
+    let f = &m.crew[m.me].f;
+    // the giant, or once it is down the nearest living robot
+    let target = if m.monster.alive {
+        Some((m.monster.pos, m.monster.body.unwrap_or(0), 1.6))
+    } else {
+        m.listed()
+            .filter(|z| z.alive)
+            .min_by(|a, b| a.pos.distance_to(f.pos).total_cmp(&b.pos.distance_to(f.pos)))
+            .map(|z| {
+                (
+                    z.pos,
+                    z.parts.iter().find(|(k, _)| k == "torso").map_or(0, |p| p.1),
+                    0.8,
+                )
+            })
+    };
+    let Some((to, id, up)) = target else {
+        input.intent.wish = Some([0.0; 3]);
+        input.intent.lmb = false;
+        return;
+    };
+    let d = (to - f.pos).set_y(0.0);
+    let reach = if f.arm == "gun" { 7.0 } else { 3.0 };
+    let now = time.elapsed_secs_f64();
+    let aim = V3::new(to.x, f.gy + 0.6, to.z);
+    pointer.aim = aim;
+    input.own = true;
+    input.intent = Intent {
+        wish: Some(if d.length() > reach {
+            d.normalize().to_array()
+        } else {
+            [0.0; 3]
+        }),
+        aim: Some(aim.to_array()),
+        at: Some([to.x, to.y + up, to.z]),
+        on: id,
+        mark: id,
+        hover: id,
+        rmb: false,
+        lmb: (now * 10.0) as u64 % 9 < 1,
+        held: false,
+    };
+    if now >= s.next {
+        s.next = now + 0.7;
+        input.presses.push(("attack".into(), false));
+        lit.flash("attack", now);
+        pressed.0.push("attack");
+    }
+}
+
 /// What is held down this moment, into `Game::held[me]` (main.js `steer`).
 #[allow(clippy::too_many_arguments)]
 fn steer(
@@ -446,6 +876,8 @@ fn steer(
     mut game: ResMut<Game>,
     mut pointer: ResMut<Pointer>,
     mut lit: ResMut<Lit>,
+    shared: Option<Res<Shared>>,
+    input: Option<ResMut<NetInput>>,
 ) {
     let wants = wants.map(|w| *w).unwrap_or_default();
     let down = |a: KeyCode, b: KeyCode| -> f64 {
@@ -456,7 +888,8 @@ fn steer(
     };
     let g = &mut *game;
     let me = g.me;
-    if me >= g.sim.crew.len() {
+    let joined = shared.is_some() && input.is_some();
+    if !joined && me >= g.sim.crew.len() {
         return;
     }
     let cam = cams
@@ -481,14 +914,7 @@ fn steer(
         0.0,
         -sx * turn.sin() + sz * turn.cos(),
     );
-    let f = &g.sim.crew[me].f;
-    let pos = f.pos;
-    if g.sim.map.is_none() && !g.sim.deep && pos.length() > 22.0 && wish.dot(pos) > 0.0 {
-        wish = V3::ZERO; // the arena's edge; in the ship the walls do this, the deep room and the hall have their own
-    }
-    // the mouse points at the floor the fighter stands on
-    let floor = 0.6 + f.gy;
-    let ray = match (windows.iter().next(), cam.as_ref()) {
+    let ray_now = || match (windows.iter().next(), cam.as_ref()) {
         (Some(w), Some((t, p))) => w.cursor_position().map(|c| {
             let fov = match p {
                 Projection::Perspective(p) => p.fov,
@@ -498,6 +924,19 @@ fn steer(
         }),
         _ => None,
     };
+    if let (Some(sh), Some(mut input)) = (shared.as_deref(), input) {
+        let key_e = down(KeyCode::KeyE, KeyCode::KeyE) > 0.0;
+        steer_net(&sh.mirror, wish, ray_now(), key_e, &mut pointer, &mut input, &mut lit);
+        return;
+    }
+    let f = &g.sim.crew[me].f;
+    let pos = f.pos;
+    if g.sim.map.is_none() && !g.sim.deep && pos.length() > 22.0 && wish.dot(pos) > 0.0 {
+        wish = V3::ZERO; // the arena's edge; in the ship the walls do this, the deep room and the hall have their own
+    }
+    // the mouse points at the floor the fighter stands on
+    let floor = 0.6 + f.gy;
+    let ray = ray_now();
     if let Some((o, d)) = ray
         && d.y.abs() > 1e-6
     {
@@ -572,7 +1011,13 @@ fn clock(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     mut game: ResMut<Game>,
     mut clock: ResMut<Clock>,
+    shared: Option<Res<Shared>>,
 ) {
+    // in someone else's game the host's clock runs the fight
+    if shared.is_some() {
+        game.speed = 1.0;
+        return;
+    }
     let real = time.delta_secs_f64().min(0.05);
     let g = &mut *game;
     let c = &mut *clock;

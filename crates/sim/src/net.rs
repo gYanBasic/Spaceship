@@ -4,8 +4,8 @@
 //! A state message is binary: [u32 length][JSON head][part transforms][part shapes]
 //!   head:       time, which fighter is yours, the fighters, the giant, the robots, bolts, mines, new parts, and what
 //!               happened
-//!   transforms: the parts that moved since this player last heard: id, attached/on flags, position, rotation; then
-//!               the parts gone
+//!   transforms: the parts that moved since this player last heard: id, attached/on/wide flags, position, rotation;
+//!               then the parts gone
 //!   shapes:     only the parts this player has not seen in their current shape: the cubes, cubes pushed aside, and
 //!               hot cubes
 //! The host keeps a Seen for each player: what that player already has. All numbers are little-endian, as the JS
@@ -21,6 +21,12 @@
 //!   once each (a small, bounded set).
 //! - Part ids are per game in Rust (they ran on across games in JS), so after the host resets its sim the ids start
 //!   again from 1. `Seen::forget` makes the next message resend everything, so no player keeps a stale piece.
+//!
+//! Where the Rust wire format now differs from the JS one (the Rust is the reference; the JS page is left as it was):
+//! - A position travels as three i16 at 1/400 m only within 81.9 m of the middle. Past that (the great hall is 240 m
+//!   across, the giant's pen 420 m out) the part's flags carry WIDE and its position goes as three i32 at the same
+//!   step, 6 bytes more for that part alone. Within the old range the bytes are the JS ones.
+//! - Each fighter in the head also carries `gy`, the ground under it (the camera and the deep room need it).
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
@@ -38,14 +44,25 @@ use crate::voxels::{Bounds, Grid, js_round};
 
 /// seconds a cube stays visibly hot
 const GLOW: f64 = 4.0;
-/// positions travel in steps of 1/400 m (2.5 mm), up to 81 m from the middle
+/// positions travel in steps of 1/400 m (2.5 mm): as i16 up to 81.9 m from the middle, as i32 past that (WIDE)
 pub const POS: f64 = 400.0;
+/// a part's flags: attached, on, and its position travels as i32 (it is more than 81.9 m from the middle)
+pub const ATTACHED: u8 = 1;
+pub const ON: u8 = 2;
+pub const WIDE: u8 = 4;
+/// the farthest a position travels: 5000 km, far past any room (and well inside an i32 at 1/400 m)
+const FAR: f64 = 5.0e6;
 
-fn qi(v: f64) -> i16 {
-    js_round(v.clamp(-1.0, 1.0) * 32767.0) as i16
+fn qi(v: f64) -> i32 {
+    js_round(v.clamp(-1.0, 1.0) * 32767.0) as i32
 }
-fn pi(v: f64) -> i16 {
-    js_round((v * POS).clamp(-32767.0, 32767.0)) as i16
+fn pi(v: f64) -> i32 {
+    let v = if v.is_finite() { v } else { 0.0 };
+    js_round(v.clamp(-FAR, FAR) * POS) as i32
+}
+/// Whether a quantised position needs the wide form.
+fn wide(x: i32) -> bool {
+    !(-32767..=32767).contains(&x)
 }
 
 // ================================================================ the JSON head, written as the JS wrote it
@@ -160,8 +177,8 @@ fn owner_of(name: &str) -> Owner {
 pub struct Seen {
     /// part id -> shape version
     pub shape: BTreeMap<u32, u32>,
-    /// part id -> [flags, x, y, z, qx, qy, qz, qw] as sent
-    pub pose: BTreeMap<u32, [i16; 8]>,
+    /// part id -> [flags, x, y, z, qx, qy, qz, qw] as sent (positions in steps of 1/POS m)
+    pub pose: BTreeMap<u32, [i32; 8]>,
     /// robot id -> its parts as sent
     pub mobs: BTreeMap<u32, Vec<(String, u32)>>,
 }
@@ -194,6 +211,9 @@ impl Out {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
     fn i16(&mut self, v: i16) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn i32(&mut self, v: i32) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
     fn u32(&mut self, v: u32) {
@@ -232,6 +252,7 @@ pub fn encode_state(sim: &mut Sim, me: usize, seen: &mut Seen, events: &[Event])
             ("i", n(k.i as f64)),
             ("pos", vec3(f.pos)),
             ("air", n(f.air)),
+            ("gy", n(f.gy)),
             ("facing", n(f.facing)),
             ("arm", s(f.arm)),
             ("mode", s(f.mode)),
@@ -384,21 +405,16 @@ pub fn encode_state(sim: &mut Sim, me: usize, seen: &mut Seen, events: &[Event])
     let mut json = String::with_capacity(2048);
     write(&head, &mut json);
     // parts that moved (or are new) since this player last heard, and parts that are gone
-    let mut moved: Vec<(u32, [i16; 8])> = Vec::new();
+    let mut moved: Vec<(u32, [i32; 8])> = Vec::new();
     let mut live = HashSet::with_capacity(ids.len());
     for &id in &ids {
         let p = &sim.parts[id];
         live.insert(p.id);
-        let now = [
-            (if p.attached { 1 } else { 0 }) | (if p.on { 2 } else { 0 }),
-            pi(p.p.x),
-            pi(p.p.y),
-            pi(p.p.z),
-            qi(p.q.x),
-            qi(p.q.y),
-            qi(p.q.z),
-            qi(p.q.w),
-        ];
+        let (x, y, z) = (pi(p.p.x), pi(p.p.y), pi(p.p.z));
+        let flags = (if p.attached { ATTACHED } else { 0 })
+            | (if p.on { ON } else { 0 })
+            | (if wide(x) || wide(y) || wide(z) { WIDE } else { 0 });
+        let now = [flags as i32, x, y, z, qi(p.q.x), qi(p.q.y), qi(p.q.z), qi(p.q.w)];
         if seen.pose.get(&p.id) == Some(&now) {
             continue;
         }
@@ -411,7 +427,8 @@ pub fn encode_state(sim: &mut Sim, me: usize, seen: &mut Seen, events: &[Event])
         seen.shape.remove(id);
     }
     // size everything first
-    let mut size = 4 + json.len() + 2 + moved.len() * 19 + 2 + gone.len() * 4 + 2;
+    let wides = moved.iter().filter(|(_, v)| v[0] as u8 & WIDE != 0).count();
+    let mut size = 4 + json.len() + 2 + moved.len() * 19 + wides * 6 + 2 + gone.len() * 4 + 2;
     let since = sim.time - GLOW;
     let shapes: Vec<Shape> = fresh
         .iter()
@@ -447,8 +464,15 @@ pub fn encode_state(sim: &mut Sim, me: usize, seen: &mut Seen, events: &[Event])
     for (id, v) in &moved {
         o.u32(*id);
         o.u8(v[0] as u8);
-        for &x in &v[1..] {
-            o.i16(x);
+        for &x in &v[1..4] {
+            if v[0] as u8 & WIDE != 0 {
+                o.i32(x);
+            } else {
+                o.i16(x as i16);
+            }
+        }
+        for &x in &v[4..] {
+            o.i16(x as i16);
         }
     }
     o.u16(gone.len() as u16);
@@ -701,7 +725,11 @@ pub struct MBeam {
 pub struct MFighter {
     pub i: usize,
     pub pos: V3,
+    /// where it was at the message before
+    pub ppos: V3,
     pub air: f64,
+    /// the ground under it
+    pub gy: f64,
     pub facing: f64,
     pub arm: String,
     pub mode: String,
@@ -737,6 +765,8 @@ pub struct MCrew {
 pub struct MGiant {
     pub alive: bool,
     pub pos: V3,
+    /// where it stood at the message before
+    pub ppos: V3,
     pub body: Option<u32>,
     pub hp: f64,
     pub full: f64,
@@ -803,6 +833,8 @@ pub struct Mirror {
     pub time: f64,
     pub t0: f64,
     pub t1: f64,
+    /// how far between the last two messages things are drawn (0 at the older, 1 at the newer): see at
+    pub a: f64,
     pub cfg: MCfg,
     /// the ship's rooms, built here from data/rooms.json when the host says which map it plays
     pub map: Option<ShipMap>,
@@ -854,6 +886,10 @@ impl<'a> In<'a> {
         let s = self.take(2)?;
         Ok(i16::from_le_bytes([s[0], s[1]]))
     }
+    fn i32(&mut self) -> Result<i32, String> {
+        let s = self.take(4)?;
+        Ok(i32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    }
     fn u32(&mut self) -> Result<u32, String> {
         let s = self.take(4)?;
         Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
@@ -889,7 +925,7 @@ fn jlist(v: &Value) -> &[Value] {
 
 /// A name read off the wire as the `&'static str` an Event carries. Each distinct name is kept once; past a few
 /// thousand (a broken or hostile host) they all read as "?".
-fn intern(t: &str) -> &'static str {
+pub fn intern(t: &str) -> &'static str {
     static NAMES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
     let mut set = NAMES
         .get_or_init(Default::default)
@@ -958,6 +994,7 @@ impl Mirror {
             time: 0.0,
             t0: 0.0,
             t1: 0.0,
+            a: 1.0,
             cfg: MCfg {
                 heat: 1.0,
                 stroke: "auto".into(),
@@ -970,6 +1007,7 @@ impl Mirror {
             monster: MGiant {
                 alive: true,
                 pos: V3::ZERO,
+                ppos: V3::ZERO,
                 body: None,
                 hp: 1.0,
                 full: 1.0,
@@ -1025,8 +1063,11 @@ impl Mirror {
     pub fn mob(&mut self, id: u32) -> &mut MMob {
         self.mob_map.entry(id).or_insert_with(|| MMob { id, ..MMob::default() })
     }
-    /// Where things are between the last two messages: a = 0 at the older one, 1 at the newer.
+    /// Where things are between the last two messages: a = 0 at the older one, 1 at the newer. The clock moves here;
+    /// a view draws each thing between its `pp` and `p` by `a`.
     pub fn at(&mut self, a: f64) {
+        let a = a.clamp(0.0, 1.0);
+        self.a = a;
         self.time = self.t0 + (self.t1 - self.t0) * a;
     }
 
@@ -1041,7 +1082,15 @@ impl Mirror {
         for _ in 0..d.u16()? {
             let id = d.u32()?;
             let fl = d.u8()?;
-            let p = V3::new(d.i16()? as f64 / POS, d.i16()? as f64 / POS, d.i16()? as f64 / POS);
+            let mut c = [0.0; 3];
+            for v in &mut c {
+                *v = if fl & WIDE != 0 {
+                    d.i32()? as f64
+                } else {
+                    d.i16()? as f64
+                } / POS;
+            }
+            let p = V3::new(c[0], c[1], c[2]);
             let q = Q4::new(
                 d.i16()? as f64 / 32767.0,
                 d.i16()? as f64 / 32767.0,
@@ -1135,8 +1184,8 @@ impl Mirror {
                 p.fresh = false;
                 self.parts.push(id);
             }
-            p.attached = fl & 1 != 0;
-            p.on = fl & 2 != 0;
+            p.attached = fl & ATTACHED != 0;
+            p.on = fl & ON != 0;
         }
         // the fighters
         let hc = jlist(&head["crew"]);
@@ -1144,6 +1193,7 @@ impl Mirror {
             let i = jf(&h["i"]) as usize;
             while self.crew.len() <= i {
                 let k = self.crew.len();
+                let pos = jv(&h["pos"]);
                 let sp = jv(&h["sh"]["p"]);
                 let sq = jq(&h["sh"]["q"]);
                 let wp = jv(&h["S"]["p"]);
@@ -1152,6 +1202,8 @@ impl Mirror {
                     i: k,
                     f: MFighter {
                         i: k,
+                        pos,
+                        ppos: pos,
                         sh: MShield {
                             p: sp,
                             q: sq,
@@ -1172,8 +1224,10 @@ impl Mirror {
             let c = &mut self.crew[i];
             let f = &mut c.f;
             f.i = i;
+            f.ppos = f.pos;
             f.pos = jv(&h["pos"]);
             f.air = jf(&h["air"]);
+            f.gy = jf(&h["gy"]);
             f.facing = jf(&h["facing"]);
             f.arm = js(&h["arm"]);
             f.mode = js(&h["mode"]);
@@ -1225,6 +1279,7 @@ impl Mirror {
         if self.by_id.contains_key(&body) {
             self.monster.body = Some(body);
         }
+        self.monster.ppos = if self.ready { self.monster.pos } else { jv(&hm["pos"]) };
         self.monster.pos = jv(&hm["pos"]);
         // the robots: the living are listed; the rest are corpses or gone
         for z in self.mob_map.values_mut() {
@@ -1389,6 +1444,38 @@ mod tests {
         let n = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
         let tail = &b[4 + n..];
         assert_eq!(u16::from_le_bytes([tail[tail.len() - 2], tail[tail.len() - 1]]), 0);
+    }
+
+    #[test]
+    fn far_parts_travel_wide() {
+        let mut sim = Sim::new(Cfg {
+            players: 2,
+            ..Cfg::default()
+        });
+        sim.step();
+        let (mut seen, mut m) = (Seen::new(), Mirror::new());
+        let near = encode_state(&mut sim, 1, &mut seen, &[]);
+        m.apply(&near).unwrap();
+        // the giant's body far out, as in the great hall's pen; one fighter part far the other way
+        let body = sim.monster.body;
+        sim.parts[body].p = V3::new(420.25, 3.5, -239.5);
+        let hand = sim.crew[0].f.parts.get("head").unwrap();
+        sim.parts[hand].p = V3::new(-81.0, 1.0, 1000.0);
+        let far = encode_state(&mut sim, 1, &mut seen, &[]);
+        m.apply(&far).unwrap();
+        for id in [body, hand] {
+            let p = &sim.parts[id];
+            let d = m.by_id[&p.id].p.distance_to(p.p);
+            assert!(d < 2e-3, "part {} at {:?} arrived {d} m off", p.id, p.p);
+        }
+        // the rest still travel narrow: two wide transforms are 12 bytes more than two narrow ones
+        let n = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
+        let moved = |b: &[u8]| {
+            let o = 4 + n(b);
+            u16::from_le_bytes([b[o], b[o + 1]]) as usize
+        };
+        assert_eq!(moved(&far), 2);
+        assert_eq!(far.len() - n(&far), 4 + 2 + 2 * 19 + 2 * 6 + 2 + 2);
     }
 
     #[test]
