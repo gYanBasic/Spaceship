@@ -1,0 +1,4 @@
+//! VoxelClash's Bevy side: the view, camera, input, interface and sound. The simulation lives in the sim crate.
+pub mod hall;
+pub mod sound;
+pub mod voxels;
