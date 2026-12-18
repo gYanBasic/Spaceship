@@ -38,16 +38,38 @@ export const MAT = {
   FRAME: 30,
   FRAME_L: 31,
   SEAM: 32,
+  // the small robots' drawing-only body (mature look): old paint, a corroded frame, dead seams, a failing light, a cracked visor
+  R_PAINT: 33,
+  R_FRAME: 34,
+  R_SEAM: 35,
+  R_LIGHT: 36,
+  R_VISOR: 37,
+  R_CRACK: 38,
+  // the giant's drawing-only body (mature look): dark armour over a darker chassis, steel rams and fingers, violet markings and lights
+  G_ARMOR: 39,
+  G_ARMOR_L: 40,
+  G_FRAME: 41,
+  G_STEEL: 42,
+  G_STEEL_D: 43,
+  G_VIOLET: 44,
+  G_GLOW: 45,
+  G_JOINT: 46,
 };
 export const TOUGH = [
   0, 1, 1, 1, 1, 2.5, 0.5, 0.65, 0.5, 0.65, 0.3, 1.6, 4, 3, 1, 1, 0.8, 0.8, 0.8, 0.5, 4, 4, 4, 4, 2, 4, 2, 4, 1, 1, 1,
   1, 1,
+  // 33 on are drawn only and never reach the simulation; the values are those of the materials they stand in for
+  0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 1.6, 4, 1.6, 3, 3, 4, 1.6, 2.5,
 ];
 export const COLOR = [
   // index = material
   0x000000, 0xf3e9d2, 0xcdbf9f, 0x20222e, 0x343848, 0x59606b, 0x0f1016, 0x8d94a0, 0xf3e9d2, 0xb9bec6, 0xa593dc,
   0x463a78, 0x6f5fb0, 0xe2d6b8, 0x54478c, 0xc3b4ef, 0x8c4c35, 0x5e3328, 0x2b2422, 0xb9a27a, 0x8f9a96, 0x4b5553,
   0x6b7773, 0xb49360, 0xf0e6c6, 0xbfa048, 0x2b3534, 0x667a6c, 0xd9d3c5, 0x9f998c, 0x2a2d34, 0x4a4f58, 0xfff2d8,
+  // 33: robots, mature
+  0x6e6558, 0x3a302b, 0x463a2c, 0xc8e04a, 0x141312, 0x8a8a7a,
+  // 39: the giant, mature
+  0x46435a, 0x605c78, 0x201f29, 0x8a8e9a, 0x555866, 0x6a56b8, 0xb8a0ff, 0x2c2b36,
 ];
 
 export class Grid {
@@ -59,6 +81,7 @@ export class Grid {
     this.parted = new Uint8Array(nx * ny * nz);
     this.wounds = []; // cubes a blade has pushed aside for a moment: still there, still holding, but not in the way
     this.count = 0;
+    this.skin = null; // drawing only: which body the mature look draws over these cubes (see skins.js); pieces cut off keep it
   }
   i(x, y, z) {
     return x + this.nx * (y + this.ny * z);
@@ -197,11 +220,13 @@ export class Grid {
       g.set(x - a[0], y - a[1], z - a[2], m);
       g.heat[g.i(x - a[0], y - a[1], z - a[2])] = this.heat[i];
     });
+    g.skin = this.skin;
     return g;
   }
   // Move one component out into its own grid (same frame, so transforms carry over).
   extract(label, id) {
     const g = new Grid(this.nx, this.ny, this.nz, this.ox, this.oy, this.oz);
+    g.skin = this.skin;
     for (let i = 0; i < label.length; i++)
       if (label[i] === id) {
         g.mat[i] = this.mat[i];
@@ -728,26 +753,35 @@ export function monsterGrids() {
   }
   const G = g => finer(g);
   for (let i = 0; i < tail.length; i++) tail[i] = G(tail[i]);
-  return big(
-    {
-      body,
-      head,
-      legL: [leg0, leg1, foot],
-      legR: [mirror(leg0), mirror(leg1), mirror(foot)],
-      armL: [arm0, arm1],
-      armR: [mirror(arm0), mirror(arm1)],
-      wingL: [wing0, wing1],
-      wingR: [mirror(wing0), mirror(wing1)],
-    },
-    tail,
+  return tagGiant(
+    big(
+      {
+        body,
+        head,
+        legL: [leg0, leg1, foot],
+        legR: [mirror(leg0), mirror(leg1), mirror(foot)],
+        armL: [arm0, arm1],
+        armR: [mirror(arm0), mirror(arm1)],
+        wingL: [wing0, wing1],
+        wingR: [mirror(wing0), mirror(wing1)],
+      },
+      tail,
+    ),
   );
+}
+// Drawing only: name each of the giant's grids, so the mature look knows which body to draw over it (skins.js).
+function tagGiant(o) {
+  for (const k in o)
+    (Array.isArray(o[k]) ? o[k] : [o[k]]).forEach((g, i, all) => {
+      g.skin = { kind: 'giant', role: all.length > 1 || k === 'tail' ? k + i : k, ox: g.ox, oy: g.oy, oz: g.oz };
+    });
+  return o;
 }
 
 // ---- Small robots: the fighter's frame, left out too long. Rusted through in places, the crest snapped off, one eye socket.
-export function robotGrids(seed) {
-  let r = seed * 9301 + 49297;
-  const rnd = () => (r = (r * 9301 + 49297) % 233280) / 233280,
-    g = fighterGrids(),
+// robotFrame is every robot before the rot sets in; robotGrids adds each one's own rot.
+export function robotFrame() {
+  const g = fighterGrids(),
     RECOLOR = { [M.BONE]: M.RUST, [M.BONE_D]: M.RUST_D, [M.INK]: M.GRIME, [M.INK_L]: M.GRIME, [M.EYE]: M.GRIME };
   for (const k in g) {
     const a = g[k];
@@ -762,6 +796,13 @@ export function robotGrids(seed) {
   h.set(3, 5, 2, M.WIRE);
   h.set(3, 6, 2, M.WIRE);
   h.set(4, 6, 2, M.WIRE); // a bent stub where the crest was
+  for (const k in g) g[k].skin = { kind: 'robot', role: k, ox: g[k].ox, oy: g[k].oy, oz: g[k].oz };
+  return g;
+}
+export function robotGrids(seed) {
+  let r = seed * 9301 + 49297;
+  const rnd = () => (r = (r * 9301 + 49297) % 233280) / 233280,
+    g = robotFrame();
   for (const k of ['torso', 'pelvis', 'head', 'uarmL', 'uarmR', 'farmL', 'farmR', 'shinL', 'shinR']) {
     // rot: knock out a few outer cubes and show the wiring behind others, but never cut a piece in two
     const a = g[k],

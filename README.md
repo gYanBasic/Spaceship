@@ -15,7 +15,7 @@ Open `index.html` with a double-click. One fighter, one giant and a pack of smal
 | Space | dodge |
 | Shift | slow motion |
 | T | new monster, any time |
-| L | how the fighter is drawn: mature (finer cubes, adult build; the default) or classic |
+| L | how everything is drawn: mature (the default; a finer, adult fighter, worn robots, the giant as a war machine) or classic |
 | Tab / R / P | tune / reset / pause |
 
 ## The ship
@@ -34,12 +34,15 @@ The giant does have health, shown at the top. The last blow depends on the weapo
 
 Fire, plasma and laser are red with a white-hot core. Cyan is only the shield.
 
-## The fighter's look
+## The mature look
 
-L switches between two ways of drawing the same fighter. Both move and fight exactly alike; only the picture differs.
+L switches between two ways of drawing the same fight. Both move and fight exactly alike; only the picture differs.
 
 - **Mature** (default): cubes a third the size, a smaller head with a narrow sensor line for an eye, shoulders drawn closer in, limbs that taper, pale plates over a dark frame, and a few thin lines of light along the seams. The shapes are `matureGrids` in `src/voxels.js`. The simulation's shoulder joints are wider than an adult's, so the view draws each shoulder nearer the middle and bends the arm again to the same hand (`bendArm` in `src/view.js`).
-- **Classic**: the fighter's own cubes, as the simulation sees them.
+- **The small robots** are the same mature frame, left to rot: rusted plates, some missing over the bare frame, dead seams with a stretch that still flickers, a cracked visor with what is left of a sensor line. Each robot's own rot (its missing cubes and exposed wiring) shows through, so no two look alike.
+- **The giant** is a heavy war machine on the same skeleton: dark armour over a darker chassis, steel rams down its limbs, steel fingers for claws, louvred vanes for wings, an armoured boom for a tail. Violet stays its colour: its optics, the vents along its back and a few markings.
+- Robots and the giant keep the look when cut, melted, holed or broken: every drawn cube stands on one of the simulation's cubes and goes when that cube goes (`src/skins.js`). The fighter's finer body still falls back to classic for a part that has lost cubes.
+- **Classic**: the simulation's own cubes.
 
 ## Sticky mines
 

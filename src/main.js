@@ -268,7 +268,7 @@ async function start() {
     if (e.code === 'KeyT') respawn();
     if (e.code === 'KeyL') {
       view.look = view.look === 'mature' ? 'classic' : 'mature';
-      say(view.look === 'mature' ? 'Fighter drawn finer, adult build' : 'Fighter drawn in its classic cubes');
+      say(view.look === 'mature' ? 'Mature look: finer, adult build; worn robots, war machine' : 'Classic cubes');
     }
     if (e.code === 'KeyP' && !NET) paused = !paused;
     if (e.code === 'KeyO') flows();
