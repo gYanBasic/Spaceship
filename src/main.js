@@ -414,7 +414,7 @@ async function start() {
     wish.set(k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft'), 0, k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp'));
     if (wish.lengthSq() > 1) wish.normalize();
     wish.applyAxisAngle(up, view.turn);
-    if (!sim.map && sim.F.pos.length() > 22 && wish.dot(sim.F.pos) > 0) wish.set(0, 0, 0); // in the ship the walls do this
+    if (!sim.map && !sim.deep && sim.F.pos.length() > 22 && wish.dot(sim.F.pos) > 0) wish.set(0, 0, 0); // the arena's edge; in the ship the walls do this, the deep room and the great hall have their own edges
     ray.setFromCamera(mouse, view.cam);
     plane.constant = -(0.6 + (sim.F.gy || 0)); // the mouse points at the floor the fighter stands on
     ray.ray.intersectPlane(plane, aim);
