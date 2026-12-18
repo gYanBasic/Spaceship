@@ -5,6 +5,10 @@
 //!
 //! To add a check: put `pub fn run() -> Result<(), String>` in src/<name>.rs, add `mod <name>;` and one line to CHECKS.
 mod boot;
+mod face;
+mod giant;
+mod hug;
+mod idle;
 mod same;
 
 type Check = fn() -> Result<(), String>;
@@ -17,6 +21,10 @@ const CHECKS: &[(&str, Check, &str)] = &[
         same::run,
         "the same scripted fight twice gives the same fingerprint",
     ),
+    ("face", face::run, "how far the monster is pushed from each side; getting behind it"),
+    ("hug", hug::run, "swings while pressed against the monster"),
+    ("idle", idle::run, "the monster is never marked unless the player attacks"),
+    ("giant", giant::run, "the giant alone: walks to a still target, faces it and attacks, 20 s"),
 ];
 
 fn main() {
