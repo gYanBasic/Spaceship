@@ -1148,6 +1148,8 @@ fn cards(
         return Ok(());
     };
     let ctx = contexts.ctx_mut()?;
+    // the camera gives pixels, egui paints in points: at a zoomed interface (4K) the two differ
+    let ppp = ctx.pixels_per_point();
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("cards")));
     let right = ct.right().as_vec3();
     for m in &o.marks {
@@ -1156,6 +1158,7 @@ fn cards(
         let (Ok(c), Ok(r)) = (cam.world_to_viewport(ct, w), cam.world_to_viewport(ct, w + right)) else {
             continue;
         };
+        let (c, r) = (c / ppp, r / ppp);
         let ppm = (r - c).length();
         // a lone lock is drawn small and square
         let k = if st.sealed && !st.full {

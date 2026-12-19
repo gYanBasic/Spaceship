@@ -19,6 +19,7 @@ mod same;
 // the fighter's checks
 mod arc;
 mod block;
+mod climb;
 mod deep;
 mod duo;
 mod fkit;
@@ -75,6 +76,7 @@ const CHECKS: &[(&str, Check, &str)] = &[
     ("gravity", gravity::run, "jumps at each gravity, and fights in weak, no and strong gravity"),
     ("deep", deep::run, "the deep room: the spiral down, into the pit, the stepping stones"),
     ("hall", hall::run, "the great hall: balcony, terraces, bridge, into the vehicle"),
+    ("climb", climb::run, "ledges in and out of reach, the ladder both ways, noclimb, the 6 m drop, host = mirror"),
     ("duo", duo::run, "two fighters, 60 s"),
     ("top", top::run, "what knocks the monster down"),
     ("rate", rate::run, "nonstop attacking, 12 one-minute fights"),

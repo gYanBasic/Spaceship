@@ -44,6 +44,7 @@ const LEGS: Legs = Legs {
     ball: 0.24,
     back: 0.12,
     sole: 0.135,
+    drive: 0.0,
 };
 /// What comes off with a part: an arm from the elbow down, a leg from the knee down.
 fn chain(k: &str) -> Option<&'static [&'static str]> {

@@ -210,6 +210,10 @@ struct Kit {
     lights: [Entity; 2],
     trail: VecDeque<(Vec3, Vec3, f64, f32)>,
     last: Option<Vec3>,
+    /// where the fighter stood last frame: the blade's power is its speed against the body, so a run is no swing
+    body: Option<Vec3>,
+    /// seconds left of a weapon going onto or coming off the back mount (a climb): it moves fast, but is no swing
+    docking: f32,
     flow: Vec3,
     power: f32,
     shield: Entity,
@@ -490,6 +494,8 @@ fn new_kit(
         lights,
         trail: VecDeque::new(),
         last: None,
+        body: None,
+        docking: 0.0,
         flow: Vec3::Y,
         power: 0.0,
         shield,
@@ -514,6 +520,7 @@ fn react(seen: Res<Seen>, mut kits: ResMut<Kits>) {
         for k in &mut kits.0 {
             k.trail.clear();
             k.last = None;
+            k.body = None;
             k.power = 0.0;
         }
     }
@@ -583,18 +590,26 @@ fn weapons(
             }
             k.trail.clear();
             k.last = None;
+            k.body = None;
             k.power = 0.0;
         } else {
             if dt > 0.0
                 && let Some(last) = k.last
             {
                 let v = (mid - last) / dt;
-                let sp = v.length();
+                let carried = k.body.map_or(Vec3::ZERO, |b| (f.pos - b) / dt);
+                k.docking = if f.mode == "climb" {
+                    0.45
+                } else {
+                    (k.docking - dt).max(0.0)
+                };
+                let sp = if k.docking > 0.0 { 0.0 } else { (v - carried).length() }; // docking is no swing
                 k.power += ((sp / 13.0).min(1.0) - k.power) * (dt * 20.0).min(1.0);
                 k.flow = k.flow.lerp(v * -0.16 + Vec3::Y, (dt * 16.0).min(1.0));
             }
             if dt > 0.0 {
                 k.last = Some(mid);
+                k.body = Some(f.pos);
             }
             let glow = 0.25 + 0.4 * heat.min(1.5) + k.power * 0.5;
             // the places are exposed brighter (the lift) and their floors are satin metal, which showed the full light
@@ -682,7 +697,7 @@ fn weapons(
         }
         // ---- the shield
         k.hit += dt;
-        let want_on = if f.up && f.rise > 0.6 && f.arm == "sword" {
+        let want_on = if f.up && f.rise > 0.6 && f.arm == "sword" && f.mode != "climb" {
             1.0
         } else {
             0.0
