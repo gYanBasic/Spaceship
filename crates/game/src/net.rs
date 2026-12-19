@@ -670,6 +670,7 @@ impl NetShots {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn net_shots(
     mut commands: Commands,
     mut shots: ResMut<NetShots>,
@@ -678,6 +679,8 @@ fn net_shots(
     time: Res<Time<Real>>,
     mut exit: MessageWriter<AppExit>,
     mut frames: Local<u64>,
+    script: Option<Res<crate::play::input::Script>>,
+    mut tour_end: Local<f64>,
 ) {
     let now = time.elapsed_secs_f64();
     if shots.from.is_some() {
@@ -693,6 +696,31 @@ fn net_shots(
     }
     let t = now - shots.from.unwrap_or(now);
     if shots.burst > 0 {
+        return;
+    }
+    // the bot's tour of the great hall: a picture as it passes each mark on the route, then out
+    if let Some(tour) = script.as_ref().and_then(|s| s.tour.clone()) {
+        let who = match &*mode {
+            NetMode::Join { .. } => "join",
+            NetMode::Host { .. } => "host",
+            NetMode::Solo => "solo",
+        };
+        if let Some(&(at, name)) = tour.marks.get(shots.taken) {
+            if tour.done >= at {
+                let path = shots.dir.join(format!("{who}-tour-{}-{name}.png", shots.taken + 1));
+                info!("picture {} ({:.0} m along the route)", path.display(), tour.done);
+                commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+                shots.taken += 1;
+                *tour_end = now;
+            }
+            return;
+        }
+        if now - *tour_end > 1.5 {
+            let line = format!("{:.1} fps over {t:.1} s of play (the tour)", *frames as f64 / t.max(1e-3));
+            info!("{line}");
+            println!("{line}");
+            exit.write(AppExit::Success);
+        }
         return;
     }
     if shots.taken < shots.count {

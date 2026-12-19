@@ -260,15 +260,22 @@ fn follow_place(
                 sun: bay::key_from(b),
                 // the bay is twice the old hall's size: thinner haze, so its far end still shows in planes
                 density: 0.0015,
-                // neutral grey-white air; the lavender only in the core before the bore
-                low: Vec3::new(0.2, 0.2, 0.215),
-                high: Vec3::new(0.62, 0.62, 0.65),
-                glow: Vec3::new(0.86, 0.8, 1.0) * 2.1,
+                // lavender-white air, about an eighth saturated (between #49's violet and plain ash), a white core
+                // held back enough that the bore keeps its rings
+                low: lin(0x7c788f),
+                high: lin(0xd0cce4),
+                glow: Vec3::new(0.97, 0.96, 1.0) * 2.0,
+                core_gain: 0.42,
             }
         }
         _ => haze::HazeShape::default(),
     });
     capture.restart(&mut commands, &mut images, eye);
+}
+
+fn lin(hex: u32) -> Vec3 {
+    let c = srgb(hex);
+    Vec3::new(c.red, c.green, c.blue)
 }
 
 /// Where the sun stands, seen from the middle of the hall (only its direction counts).

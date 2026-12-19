@@ -53,6 +53,9 @@ pub enum Surf {
     Adapt,
     /// thin polished metal: rails, rims
     Metal,
+    /// thin dark things with no glint: cables, conduits, rail bars, chords (a thin satin line catching the bright haze
+    /// reads as a glowing one-pixel line and shimmers)
+    Matte,
     /// the coils' light rings: cool white
     Glow,
     /// faint violet: what still hums
@@ -66,7 +69,7 @@ pub enum Surf {
 }
 
 impl Surf {
-    pub const ALL: [Surf; 16] = [
+    pub const ALL: [Surf; 17] = [
         Surf::Wall,
         Surf::Rib,
         Surf::Pale,
@@ -78,6 +81,7 @@ impl Surf {
         Surf::Deck,
         Surf::Adapt,
         Surf::Metal,
+        Surf::Matte,
         Surf::Glow,
         Surf::Ember,
         Surf::Lamp,
@@ -98,7 +102,10 @@ impl Surf {
             Surf::Red => return [1.9, 0.07, 0.05, 1.0],
             Surf::Wall => 0x3d3c38,
             Surf::Rib => 0x34332f,
-            Surf::Pale | Surf::Shelf => 0x85827a,
+            Surf::Pale => 0x85827a,
+            // the shelves' bodies a darker grey than the piers: a pale lip under a camera looking down read as lit
+            // from within
+            Surf::Shelf => 0x56585e,
             // the big forms: dark satin metal, light enough that the haze and the reflections read on them
             Surf::Dark => 0x55565a,
             Surf::Vessel => 0x66676d,
@@ -106,8 +113,10 @@ impl Surf {
             Surf::Floor => 0x4c4d52,
             // the decks a robot walks: a cool neutral grey
             Surf::Deck => 0x5a5c63,
-            Surf::Adapt => 0x6b665b,
+            // what the robots built: plain grey steel (no warm cast: nothing here should read as wood)
+            Surf::Adapt => 0x67686c,
             Surf::Metal => 0x6c6c72,
+            Surf::Matte => 0x1d1d1f,
         };
         let c = super::srgb(hex);
         [c.red, c.green, c.blue, 1.0]
@@ -119,14 +128,17 @@ impl Surf {
             Surf::Rib => (0.45, 0.1, 1.2, 0, true),
             Surf::Pale => (0.42, 0.05, 1.3, 0, true),
             Surf::Shelf => (0.42, 0.05, 1.3, 0, false),
-            Surf::Dark => (0.45, 0.55, 1.2, 0, true),
-            Surf::Vessel => (0.4, 0.6, 1.3, 0, true),
-            Surf::Scorch => (0.5, 0.45, 1.0, 0, true),
+            // satin: the sheen comes from the environment (no screen-space reflections in the hall); the weathering
+            // (vertex wear, plate.wesl) dulls the sooted and dusty parts
+            Surf::Dark => (0.38, 0.6, 1.2, 0, true),
+            Surf::Vessel => (0.28, 0.75, 1.4, 0, true),
+            Surf::Scorch => (0.4, 0.5, 1.0, 0, true),
             Surf::Floor => (0.55, 0.35, 1.0, 3, true),
             Surf::Deck => (0.5, 0.35, 1.0, 3, true),
             Surf::Adapt => (0.6, 0.25, 0.8, 0, true),
             // brushed, not mirror: thin polished rails catching the bright haze read as glowing lines across the hall
             Surf::Metal => (0.42, 0.8, 1.0, 2, true),
+            Surf::Matte => (0.9, 0.0, 0.3, 2, true),
             _ => (0.5, 0.0, 0.5, 2, true),
         }
     }
@@ -310,7 +322,7 @@ pub fn spawn(
     commands.spawn((
         DirectionalLight {
             color: Color::srgb_u8(0xd4, 0xd4, 0xdc),
-            illuminance: 520.0,
+            illuminance: 680.0,
             shadow_maps_enabled: false,
             ..default()
         },
@@ -420,7 +432,7 @@ mod tests {
         let (out, _) = super::build(bay);
         for ((chunk, s), m) in &out {
             let (l, a, b) = m.longest();
-            if l > 60.0 {
+            if l > 60.0 || (matches!(s, super::Surf::Glow | super::Surf::Metal | super::Surf::Ember) && l > 8.0) {
                 println!("{chunk} {s:?} {l:.0} m  {a:.0} -> {b:.0}");
             }
         }

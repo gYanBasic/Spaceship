@@ -112,6 +112,29 @@ pub struct Script {
     pub arm: Option<String>,
     armed: bool,
     next: f64,
+    /// in the great hall the bot walks the robots' route instead (as the hall check's driver): how far along it is,
+    /// and where along it the tour's pictures are taken (crate::hall::bay::views::tour)
+    pub tour: Option<Tour>,
+}
+
+/// The bot's walk along the great hall's route.
+#[derive(Clone, Debug)]
+pub struct Tour {
+    pub route: Vec<V3>,
+    pub along: Vec<f64>,
+    pub done: f64,
+    pub marks: Vec<(f64, &'static str)>,
+}
+
+impl Tour {
+    fn point_at(&self, d: f64) -> V3 {
+        let i = self.along.partition_point(|&a| a < d).clamp(1, self.route.len() - 1);
+        let t = ((d - self.along[i - 1]) / (self.along[i] - self.along[i - 1]).max(1e-6)).clamp(0.0, 1.0);
+        self.route[i - 1].lerp(self.route[i], t)
+    }
+    pub fn total(&self) -> f64 {
+        *self.along.last().unwrap_or(&0.0)
+    }
 }
 
 impl Script {
@@ -794,6 +817,7 @@ fn steer_net(
 }
 
 /// The scripted player (`Script`): in someone else's game, once the host's game has arrived.
+#[allow(clippy::too_many_arguments)]
 fn script(
     time: Res<Time<Real>>,
     shared: Option<Res<Shared>>,
@@ -802,6 +826,7 @@ fn script(
     mut pointer: ResMut<Pointer>,
     mut lit: ResMut<Lit>,
     mut pressed: ResMut<Pressed>,
+    seen: Option<Res<crate::play::view::Seen>>,
 ) {
     let (Some(sh), Some(mut input)) = (shared, input) else {
         return;
@@ -817,6 +842,36 @@ fn script(
         }
     }
     let f = &m.crew[m.me].f;
+    if seen.is_some_and(|s| s.map == "hall") {
+        // walk the robots' route, keeping to the point a little ahead of the nearest one (checks/src/hall.rs)
+        let t = s.tour.get_or_insert_with(|| {
+            let (route, marks) = crate::hall::bay::views::tour();
+            let mut along = vec![0.0];
+            for w in route.windows(2) {
+                along.push(along.last().unwrap() + w[0].distance_to(w[1]));
+            }
+            Tour { route, along, done: 0.0, marks }
+        });
+        let (p, gy) = (f.pos, f.gy);
+        let total = t.total();
+        let mut best = (f64::MAX, t.done);
+        let mut d = t.done;
+        while d < (t.done + 25.0).min(total) {
+            let q = t.point_at(d);
+            let e = (q.x - p.x).hypot(q.z - p.z) + (q.y - gy).abs() * 2.0;
+            if e < best.0 {
+                best = (e, d);
+            }
+            d += 0.5;
+        }
+        t.done = t.done.max(best.1);
+        let aim = t.point_at((t.done + 3.0).min(total));
+        let wish = V3::new(aim.x - p.x, 0.0, aim.z - p.z);
+        let wish = if t.done >= total - 1.0 || wish.length() < 1e-3 { [0.0; 3] } else { wish.normalize().to_array() };
+        input.own = true;
+        input.intent = Intent { wish: Some(wish), ..Intent::default() };
+        return;
+    }
     // the giant, or once it is down the nearest living robot
     let target = if m.monster.alive {
         Some((m.monster.pos, m.monster.body.unwrap_or(0), 1.6))

@@ -52,6 +52,11 @@ impl F {
     }
 }
 
+pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Robot-scale blocks round a cylinder: n of them at seeded heights and angles, standing proud of radius r.
 pub fn greeble(m: &mut M, base: Vec3, axis: Vec3, len: f32, r: f32, n: usize, seed: u32) {
     let (u, w) = basis(axis);
@@ -127,7 +132,7 @@ impl Ctx<'_> {
                 Job::Sled => self.sled(),
                 Job::Cradle { arm } => self.cradle(arm as f32),
                 Job::Tunnel { .. } => self.tunnel(),
-                Job::Coil { d, l } => self.coil(part.state, d as f32, l as f32),
+                Job::Coil { d, l } => self.coil(pi, part.state, d as f32, l as f32),
                 Job::Bank { c, r, h, flywheel, plinth } => {
                     self.bank(pi, part.state, v(c), r as f32, h as f32, flywheel, plinth as f32)
                 }
@@ -194,6 +199,7 @@ impl Ctx<'_> {
         let wall_pts = |path: &[Vec3], y: f32, inset: f32| -> Vec<Vec3> {
             path.iter().map(|p| *p + flat(centre - *p) * inset + Vec3::Y * y).collect::<Vec<_>>()
         };
+        let mut ledges = Vec::new();
         {
             let m = self.t(Surf::Wall);
             for (bi, w) in bands.windows(2).enumerate() {
@@ -212,14 +218,23 @@ impl Ctx<'_> {
                 m.tone = 1.0;
                 // the step between bands: a thin ledge, dark with what has settled on it (lit from above, a clean
                 // ledge reads as a bright line running the length of the hall)
+                // (at tone 0.4, facing up, it caught the light from above and drew bright lines across the hall;
+                // now near black, a dark line under each band. It stays Wall, one-sided like the skin: the game's
+                // camera may stand behind the wall, where a two-sided ledge drew a black curve across the view)
                 let s = wall_pts(&main, w[1], 0.0);
                 let s2 = wall_pts(&main, w[1], 1.1);
-                m.tone = 0.4;
+                ledges.push((s, s2));
+            }
+        }
+        {
+            let m = self.t(Surf::Wall);
+            m.tone = 0.12;
+            for (s, s2) in &ledges {
                 for i in 0..s.len() - 1 {
                     m.quad(s[i], s[i + 1], s2[i + 1], s2[i]);
                 }
-                m.tone = 1.0;
             }
+            m.tone = 1.0;
         }
         // the end wall round the bore: below and above the mouth (an ellipse where the slanted bore meets it)
         {
@@ -280,7 +295,7 @@ impl Ctx<'_> {
                         continue;
                     }
                     let patch = 0.55 + 0.45 * hash(((i.div_euclid(4)) * 59 + j.div_euclid(4) * 23 + 77) as u32);
-                    m.tone = (0.45 + 0.12 * hh(0)) * (0.6 + 0.6 * patch);
+                    m.tone = (0.75 + 0.15 * hh(0)) * (0.6 + 0.6 * patch);
                     let (hx, hz) = (ax * (s * 0.5 - 0.06), ay * (s * 0.5 - 0.06));
                     if hh(2) < 0.05 {
                         // heaved: one edge up on what is under it
@@ -321,7 +336,8 @@ impl Ctx<'_> {
             }
         }
         // conduits and service boxes along the walls at robot height above the floor
-        let m = self.t(Surf::Dark);
+        let m = self.t(Surf::Matte);
+        m.tone = 2.0;
         for (i, w) in main.windows(2).enumerate() {
             if i % 2 == 1 {
                 continue;
@@ -338,7 +354,8 @@ impl Ctx<'_> {
         // cables hung along the walls by whoever came after, sagging between their hooks; some cut, hanging free
         let mut r = sim::places::bay::Dice(self.bay.seed ^ 0xCAB1E);
         let k = main.len();
-        let m = self.t(Surf::Dark);
+        let m = self.t(Surf::Matte);
+        m.tone = 1.0;
         for _ in 0..22 {
             let i0 = r.int(0, k as u32 - 20) as usize;
             let i1 = i0 + r.int(3, 16) as usize;
@@ -359,7 +376,7 @@ impl Ctx<'_> {
                     }
                 })
                 .collect();
-            let wd = r.range(0.15, 0.4) as f32;
+            let wd = r.range(0.35, 0.6) as f32;
             for p in pts.windows(2) {
                 m.beam(p[0], p[1], Vec3::Y.cross(p[1] - p[0]).normalize_or(Vec3::X), wd, wd);
             }
@@ -379,6 +396,7 @@ impl Ctx<'_> {
         let sp: Vec<f32> = (0..=8).map(|i| f.spine(i as f32 / 8.0 * top)).collect();
         let m = self.t(Surf::Vessel);
         m.plate = (a, 3.2);
+        let v0 = m.verts();
         m.spindle(base, a, top, 8, 32, |s| sp[(s * 8.0).round() as usize]);
         // ring frames along the spine, every few metres, and a belt of service blocks
         let mut d = 6.0;
@@ -391,6 +409,17 @@ impl Ctx<'_> {
             k += 1;
         }
         m.plate = (Vec3::Y, 2.4);
+        // soot swept back from the shield in streaks, dust settled on what faces up; both dull the satin
+        let (u, w) = (f.u, f.w);
+        m.weather(v0, |p, n| {
+            let q = ((p - base).dot(a) / top).clamp(0.0, 1.0);
+            let r = p - base - a * (q * top);
+            let ang = r.dot(w).atan2(r.dot(u));
+            let streak = hash(((ang + PI) / TAU * 31.0) as u32 + 7) * hash(((ang + PI) / TAU * 9.0) as u32 + 70);
+            let soot = smooth(0.35, 1.0, q) * (0.35 + 0.65 * streak);
+            let dust = smooth(0.4, 0.9, n.y) * 0.6;
+            (1.0 - 0.5 * soot + 0.25 * dust, 0.55 * soot + 0.5 * dust)
+        });
     }
 
     fn shield_(&mut self, rs: f32, dish: f32) {
@@ -438,6 +467,7 @@ impl Ctx<'_> {
             let mut face_rings = rings[..face].to_vec();
             face_rings.push(rings[face].clone());
             let m = self.t(Surf::Scorch);
+            let v0 = m.verts();
             m.plate = (fa, 1.4);
             for l in 0..face {
                 for j in 0..n {
@@ -485,13 +515,24 @@ impl Ctx<'_> {
             }
             m.tone = 1.0;
             m.plate = (Vec3::Y, 2.4);
+            // the charred middle is dull, the ablated rim keeps a little sheen
+            m.weather(v0, |p, _| {
+                let q = ((p - c).reject_from(fa).length() / rs).clamp(0.0, 1.0);
+                (1.0, 0.75 * (1.0 - q) + 0.15)
+            });
         }
-        // the shoulder and the back: satin black, sharp edged
+        // the shoulder and the back: satin, sooted from the rim back
         {
             let m = self.t(Surf::Vessel);
+            let v0 = m.verts();
             let back_rings = &rings[face..];
             m.loft(back_rings, true, false);
             m.cap(&rings[rings.len() - 1]);
+            m.weather(v0, |p, _| {
+                let z = (p - c).dot(fa);
+                let soot = smooth(-14.0, 0.0, z);
+                (1.0 - 0.45 * soot, 0.6 * soot)
+            });
         }
         // in the holes: the inner skin set back, and the radial ribs across it, boxy, with clips
         {
@@ -522,11 +563,14 @@ impl Ctx<'_> {
                 }
             }
         }
-        // the rim: a polished band, and robot-scale blocks along the shoulder (clamps of the ablative tiles)
+        // the rim: a solid band (a thin polished one read as a stray line of light), and robot-scale blocks along
+        // the shoulder (clamps of the ablative tiles)
         {
-            let m = self.t(Surf::Metal);
+            let m = self.t(Surf::Vessel);
             let rim: Vec<Vec3> = (0..=n).map(|j| c + fa * (-1.0) + round[j % n] * (edge(j % n) + 0.15)).collect();
-            m.glow_line(&rim, 0.5);
+            for w2 in rim.windows(2) {
+                m.beam(w2[0], w2[1], fa, 1.0, 0.7);
+            }
             // clamps at an uneven pitch, some gone, a few doubled
             let m = self.t(Surf::Vessel);
             let mut j = 0usize;
@@ -615,6 +659,7 @@ impl Ctx<'_> {
                 .collect();
             let m = self.t(Surf::Vessel);
             m.plate = (fa, 2.0);
+            let v0 = m.verts();
             for i in 0..levels {
                 for j in 0..n {
                     let q = quad(i, j);
@@ -652,6 +697,16 @@ impl Ctx<'_> {
                 let s = 0.2 + 0.6 * (k as f32 + 0.5) / (l / 9.0).floor().max(1.0);
                 greeble(m, c0 + fa * (s * l), fa, 2.0, pr * prof(s), 7, pi as u32 * 100 + k as u32);
             }
+            // run-off down its sides from the top, dust on top, soot towards the shield end
+            m.weather(v0, |p, n| {
+                let q = ((p - c0).dot(fa) / l).clamp(0.0, 1.0);
+                let r = (p - c0).reject_from(fa);
+                let ang = r.dot(fw).atan2(r.dot(fu));
+                let runs = hash(((ang + PI) / TAU * 27.0) as u32 + pi as u32) * smooth(-0.2, 0.6, -n.y + 0.4);
+                let dust = smooth(0.5, 0.9, n.y) * 0.5;
+                let soot = smooth(0.6, 1.0, q) * 0.5;
+                (1.0 - 0.3 * runs - 0.35 * soot + 0.2 * dust, 0.35 * runs + 0.5 * soot + 0.45 * dust)
+            });
         }
         if !beads.is_empty() {
             let m = self.t(Surf::Adapt);
@@ -801,8 +856,8 @@ impl Ctx<'_> {
         let h = hash((d * 10.0) as u32 + (phi * 100.0) as u32 + 4400);
         if loading || h < 0.3 {
             let m = self.t(if loading { Surf::Glow } else { Surf::Ember });
-            m.tone = if loading { 1.0 } else { 0.4 };
-            m.glow_line(&[hp - hw - hh, hp + hw - hh, hp + hw + hh, hp - hw + hh, hp - hw - hh], 0.35);
+            m.tone = if loading { 0.6 } else { 0.3 };
+            m.glow_line(&[hp - hw - hh, hp + hw - hh, hp + hw + hh, hp - hw + hh, hp - hw - hh], 1.1);
             m.tone = 1.0;
         }
     }
@@ -886,7 +941,7 @@ impl Ctx<'_> {
         m.tone = 1.0;
         m.plate = (Vec3::Y, 2.4);
         // rails along the liner's floor (the sled ran on them)
-        let m = self.t(Surf::Metal);
+        let m = self.t(Surf::Matte);
         for e in [-0.18f32, 0.18] {
             let a = mouth + (cu * e.sin() - cw * e.cos()) * (br + 3.0);
             m.beam(a, a + dir * reach, cu, 0.8, 0.5);
@@ -940,59 +995,85 @@ impl Ctx<'_> {
         let p = self.t(Surf::Pale);
         p.cuboid(top + n_in * 6.0, along_wall * (br + 30.0), Vec3::Y * 9.0, n_in * 7.0);
         p.cuboid(top + n_in * 13.4, along_wall * (br + 24.0), Vec3::Y * 2.0, n_in * 0.6);
+        // deep in the bore, past the coils: two thin slivers of SOLUS's red on the liner, and a faint red lamp
+        for (k, (t, ang)) in [(330.0f32, 0.6f32), (372.0, 2.3)].into_iter().enumerate() {
+            let rad = cu * ang.cos() + cw * ang.sin();
+            let a = mouth + dir * t + rad * (br + 3.4);
+            let m = self.t(Surf::Red);
+            m.tone = 0.8 - 0.3 * k as f32;
+            m.cuboid(a, dir * 3.5, rad * 0.12, rad.cross(dir) * 0.25);
+            m.tone = 1.0;
+            if k == 0 {
+                self.lamps.push((a - rad * 2.0, [1.0, 0.08, 0.05], 30_000.0, 40.0));
+            }
+        }
         // the mouth's light: a bright band at the collar's inner lip
         let mut lp = circle(c0 + n_in * 7.2, along_wall, Vec3::Y, br + 9.4, 128);
         lp.push(lp[0]);
-        self.t(Surf::Glow).glow_line(&lp, 0.6);
+        // a band, metres wide: from the balcony, 600 m off, a thin line of light would shrink below a pixel and shimmer
+        self.t(Surf::Glow).glow_line(&lp, 2.6);
     }
 
-    fn coil(&mut self, state: State, d: f32, l: f32) {
-        let Job::Tunnel { mouth, dir, r: br } = self.bay.g.parts[self.bay.tunnel].job else { unreachable!() };
+    fn coil(&mut self, pi: usize, state: State, d: f32, l: f32) {
+        let bay = self.bay;
+        let Job::Tunnel { mouth, dir, r: br } = bay.g.parts[bay.tunnel].job else { unreachable!() };
         let (mouth, dir, br) = (v(mouth), v(dir), br as f32);
+        let (cu, cw) = basis(dir);
+        // the bore's floor: the liner's lowest line
+        let down = (-Vec3::Y).reject_from(dir).normalize();
+        let sec = 2.0 + 0.25 * l.min(10.0);
         if state == State::Fallen {
-            // a broken arc of it, out of the mouth and down onto the floor along the end wall
-            let hp = flat(dir);
-            let c = Vec3::new(mouth.x, BAY as f32, mouth.z) + hp * (br * 0.5);
-            let side = hp.cross(Vec3::Y);
-            let arc: Vec<Vec3> = (0..=40)
-                .map(|k| {
-                    let a = lerp(-0.75, 0.55, k as f32 / 40.0);
-                    c + (-hp * a.cos() + side * a.sin()) * br
-                })
-                .collect();
+            // torn out of its bay and dropped: lying on the bore's floor a little further in, tilted against the
+            // liner, a ring as thick as the standing ones, its bay empty above it
+            let at = mouth + dir * (d + 18.0);
+            let rr = br * 0.62;
+            let floor_n = -down;
+            let tilt = (floor_n * 0.93 + dir * 0.37).normalize();
+            let c = at + down * (br + 3.0) + floor_n * (sec + rr * 0.37 * 0.9);
             let m = self.t(Surf::Dark);
-            m.sweep(&arc, true, false, |s| {
-                let lift = 2.0 + 10.0 * s * s;
-                vec![v2(-4.5, lift), v2(4.5, lift), v2(4.5, lift + l), v2(-4.5, lift + l)]
-            });
-            for k in (2..40).step_by(3) {
-                let (p, t) = (arc[k], (arc[k + 1] - arc[k]).normalize());
-                let s = k as f32 / 40.0;
-                let lift = 2.0 + 10.0 * s * s;
-                m.cuboid(p + Vec3::Y * (lift + l + 0.6), t * 1.2, Vec3::Y * 0.6, t.cross(Vec3::Y) * 3.0);
+            m.torus(c, tilt, rr, sec, 64, 12);
+            // windings stripped off it, lying round
+            let (tu, tw) = basis(tilt);
+            for k in 0..14u32 {
+                let a = TAU * (k as f32 + hash(k + 600)) / 14.0;
+                let rad = tu * a.cos() + tw * a.sin();
+                m.cuboid(c + rad * rr + tilt * (sec * 0.8), rad * (sec * 0.5), rad.cross(tilt) * (0.8 + 1.5 * hash(k + 601)), tilt * 0.6);
             }
             return;
         }
-        let c = mouth + dir * d;
-        let (cu, cw) = basis(dir);
+        // a solid ring standing round the bore: a thick torus with its windings, set into the liner
+        let c = mouth + dir * (d + l * 0.5);
+        let rr = br + 1.5 - sec * 0.4;
         let m = self.t(Surf::Dark);
-        m.annulus(c, c + dir * l, br + 3.5, br - 6.0, 96);
-        // windings: blocks round its inner face
-        for k in 0..48 {
-            let a = TAU * k as f32 / 48.0;
+        m.tone = 0.8;
+        m.torus(c, dir, rr, sec, 96, 14);
+        m.tone = 1.0;
+        for k in 0..36 {
+            let a = TAU * (k as f32 + 0.3 * hash(k + pi as u32 * 7)) / 36.0;
             let rad = cu * a.cos() + cw * a.sin();
-            m.cuboid(c + dir * (l * 0.5) + rad * (br - 6.4), rad * 0.4, rad.cross(dir) * 2.0, dir * (l * 0.42));
+            m.cuboid(c + rad * (rr - sec * 0.95), rad * 0.35, rad.cross(dir) * (1.2 + 0.8 * hash(k + 40)), dir * (sec * 0.8));
         }
-        if state == State::Working {
-            // a live coil: rings of light on both inner edges, and a lamp that lights the bore
-            let m = self.t(Surf::Glow);
-            for e in [0.15f32, 0.85] {
-                let mut lp = circle(c + dir * (l * e), cu, cw, br - 7.0, 128);
-                lp.push(lp[0]);
-                m.glow_line(&lp, 0.9);
+        // the first three standing coils still carry a little power: a warm white band on their inner face, and a
+        // lamp that lights the bore round them
+        let rank = bay
+            .g
+            .parts
+            .iter()
+            .filter(|p| p.state != State::Fallen && matches!(p.job, Job::Coil { d: d2, .. } if (d2 as f32) < d))
+            .count();
+        if rank < 3 {
+            // every third winding block on the inner face lit: chunky warm segments round the ring, not a thin line
+            let m = self.t(Surf::Lamp);
+            m.tone = 0.8 - 0.2 * rank as f32;
+            for k in (0..36).step_by(3) {
+                let a = TAU * (k as f32 + 0.3 * hash(k + pi as u32 * 7)) / 36.0;
+                let rad = cu * a.cos() + cw * a.sin();
+                m.cuboid(c + rad * (rr - sec * 0.95 - 0.4), rad * 0.08, rad.cross(dir) * 1.0, dir * (sec * 0.6));
             }
-            self.lamps.push((c + dir * (l * 0.5), [0.85, 0.85, 1.0], 900_000.0, 420.0));
+            m.tone = 1.0;
+            self.lamps.push((c - down * (rr * 0.4), [1.0, 0.9, 0.78], 250_000.0, 160.0));
         }
+        let _ = state;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1021,7 +1102,10 @@ impl Ctx<'_> {
                 let hgt = ht / n as f32 - 2.5;
                 m.annulus(base + Vec3::Y * y0, base + Vec3::Y * (y0 + hgt), ro, rr * 0.3, 64);
                 m.annulus(base + Vec3::Y * (y0 + hgt * 0.4), base + Vec3::Y * (y0 + hgt * 0.6), ro + 0.5, ro - 0.5, 64);
-                greeble(m, base + Vec3::Y * y0, Vec3::Y, hgt, ro, 10, s + k as u32);
+                // its boxes only at the foot, where the robots come to it
+                if k == 0 {
+                    greeble(m, base + Vec3::Y * y0, Vec3::Y, hgt.min(6.0), ro, 6, s + k as u32);
+                }
             }
             if lit {
                 let mid = base + Vec3::Y * (ht * 0.5 - 1.25);
@@ -1029,7 +1113,10 @@ impl Ctx<'_> {
                 let lp = circle(mid, Vec3::X, Vec3::Z, rr + 0.8, 96);
                 let a0 = (hash(s + 21) * 96.0) as usize;
                 let arc: Vec<Vec3> = (0..30).map(|k| lp[(a0 + k) % 96]).collect();
-                self.t(Surf::Ember).glow_line(&arc, 0.5);
+                let g = self.t(Surf::Ember);
+                g.tone = 0.7;
+                g.glow_line(&arc, 1.4);
+                g.tone = 1.0;
                 self.lamps.push((mid, [0.75, 0.62, 1.0], 60_000.0, 90.0));
             }
         } else {
@@ -1049,7 +1136,10 @@ impl Ctx<'_> {
                 let lp = circle(cc, u, w, rr - small - 0.4, 96);
                 let a0 = (hash(s + 23) * 96.0) as usize;
                 let arc: Vec<Vec3> = (0..34).map(|k| lp[(a0 + k) % 96]).collect();
-                self.t(Surf::Ember).glow_line(&arc, 0.6);
+                let g = self.t(Surf::Ember);
+                g.tone = 0.7;
+                g.glow_line(&arc, 1.6);
+                g.tone = 1.0;
                 self.lamps.push((cc, [0.75, 0.62, 1.0], 80_000.0, 110.0));
             }
         }
@@ -1118,7 +1208,7 @@ impl Ctx<'_> {
             // the cut ends: raw, a few strands spilling out
             for s in &segs {
                 let e = if s[0].distance(top) < 1.0 { s[s.len() - 1] } else { s[0] };
-                let mm = self.t(Surf::Metal);
+                let mm = self.t(Surf::Matte);
                 for k in 0..5 {
                     let o = Vec3::new(hash(k + 1) - 0.5, -1.0 - 2.0 * hash(k + 7), hash(k + 13) - 0.5) * 2.0;
                     mm.beam(e, e + o * 2.0, Vec3::X, 0.12, 0.12);
@@ -1165,45 +1255,35 @@ impl Ctx<'_> {
         };
         let m = self.t(Surf::Dark);
         m.plate = (axis, 3.0);
-        m.spindle(base, axis, l, 1, 32, |_| rr);
+        // a smooth shell tapering a little to its top, with three or four deliberate bands: a big form, quiet, so
+        // the robots' boxes near the walkways carry the small detail
+        let v0 = m.verts();
+        m.spindle(base, axis, l, 6, 40, |q| rr * (1.0 - 0.14 * q));
         m.plate = (Vec3::Y, 2.4);
-        let (u, w) = basis(axis);
-        // radiator fins in banks up its length, uneven
-        // in uneven banks round it, some gone, thick and thin, deep and shallow
-        let n_fin = 10 + (hash(s + 5) * 8.0) as u32;
-        for k in 0..n_fin {
-            if hash(s + k * 41 + 3) < 0.22 {
-                continue;
-            }
-            let a = TAU * (k as f32 + 0.6 * (hash(s + k * 43) - 0.5)) / n_fin as f32 + hash(s) * 0.5;
-            let rad = u * a.cos() + w * a.sin();
-            let thick = 0.15 + 0.3 * hash(s + k * 47);
-            let mut y = 4.0 + 10.0 * hash(s + k * 53);
-            let mut j = 0u32;
-            while y < l - 10.0 {
-                let len = 8.0 + 40.0 * hash(s + k * 17 + j);
-                let len = len.min(l - 6.0 - y);
-                let depth = 1.5 + 4.5 * hash(s + k + j * 5);
-                m.cuboid(base + axis * (y + len * 0.5) + rad * (rr + depth * 0.5), rad * (depth * 0.5), rad.cross(axis) * thick, axis * (len * 0.5));
-                y += len + 2.0 + 8.0 * hash(s + k * 59 + j);
-                j += 1;
-            }
+        let nb = 3 + (hash(s + 5) < 0.5) as usize;
+        let marks: &[f32] = if nb == 3 { &[0.22, 0.58, 0.86] } else { &[0.16, 0.41, 0.67, 0.9] };
+        for (k, &q) in marks.iter().enumerate() {
+            let at = base + axis * (q * l);
+            let r = rr * (1.0 - 0.14 * q);
+            let hgt = if k == 0 { 3.5 } else { 2.2 };
+            m.annulus(at, at + axis * hgt, r + 1.6, r - 0.5, 48);
+            m.annulus(at + axis * (hgt * 0.35), at + axis * (hgt * 0.65), r + 2.1, r + 1.4, 48);
         }
-        let mut y = 12.0;
-        let mut k = 0u32;
-        while y < l - 4.0 {
-            let at = base + axis * y;
-            m.annulus(at, at + axis * 2.0, rr + 6.5, rr - 1.0, 32);
-            greeble(m, at + axis * 2.0, axis, 5.0, rr, 8, s + k);
-            y += 26.0 + 24.0 * hash(s + k * 3);
-            k += 1;
-        }
-        // a cap, and at the foot a service ring at robot scale
-        m.annulus(base + axis * (l - 1.0), base + axis * (l + 1.5), rr + 2.0, rr * 0.4, 32);
+        m.annulus(base + axis * (l - 1.0), base + axis * (l + 1.5), rr * 0.86 + 1.2, rr * 0.4, 40);
         if state != State::Toppled {
-            m.annulus(base, base + axis * 3.0, rr + 3.0, rr, 32);
-            greeble(m, base + axis * 0.5, axis, 2.5, rr + 3.0, 16, s + 999);
+            m.annulus(base, base + axis * 3.0, rr + 2.0, rr, 40);
         }
+        // soot down from the top and grime up from the foot, streaked; the sooty parts dull
+        let (u, w) = basis(axis);
+        m.weather(v0, |p, _| {
+            let q = ((p - base).dot(axis) / l).clamp(0.0, 1.0);
+            let r = p - base - axis * (q * l);
+            let a = r.dot(w).atan2(r.dot(u));
+            let streak = hash(((a + PI) / TAU * 23.0) as u32 + s);
+            let soot = smooth(0.55, 1.0, q) * (0.5 + 0.5 * streak);
+            let grime = (1.0 - smooth(0.0, 0.18, q)) * 0.6;
+            (1.0 - 0.45 * soot - 0.3 * grime, 0.6 * soot + 0.4 * grime)
+        });
     }
 
     fn tower(&mut self, foot: Vec3, top: f32) {
@@ -1232,7 +1312,7 @@ impl Ctx<'_> {
             m.block(foot + Vec3::Y * (y1 - 1.2), a, wdt + 1.6, wdt * 0.8 + 1.6, 1.2);
             // the service core inside, boxy
             m.block(foot + Vec3::Y * y0, a, wdt * 0.45, wdt * 0.4, y1 - y0 - 1.2);
-            for j in 0..3u32 {
+            for j in 0..if k == 0 { 3u32 } else { 0 } {
                 let q = |i: u32| hash(seed.wrapping_add(k as u32 * 17 + j * 5 + i));
                 let face = if q(0) < 0.5 { a } else { b } * if q(1) < 0.5 { 1.0 } else { -1.0 };
                 let off = if face.dot(a).abs() > 0.5 { wdt } else { wdt * 0.8 };
@@ -1318,28 +1398,58 @@ impl Ctx<'_> {
             m.slab([at(sa, ma, top - 0.12), at(sb, mb, top - 0.12), at(sb, rb, top - 0.12), at(sa, ra, top - 0.12)], 0.22);
         }
         m.tone = 1.0;
+        // a rib under each edge of every plated bay (so no plate floats), as far out as the plates on either side
+        let plated = |i: usize| -> f32 {
+            if i >= k {
+                return 0.0;
+            }
+            let h = hash((i as u32 + 1) / 3 * 13 + 901);
+            if h < 0.2 { 0.0 } else if h < 0.4 { 0.5 } else { 1.0 }
+        };
         let m = self.t(Surf::Dark);
-        let mut i = 0usize;
-        let mut q = 0u32;
-        while i <= k {
-            let s = ss[i];
-            let r = reach(s);
+        for (i, &s) in ss.iter().enumerate().take(k + 1) {
+            let (here, before) = (plated(i), if i > 0 { plated(i - 1) } else { 0.0 });
+            let out = here.max(before);
+            // at the ends of each plated run, and every third station along it
+            if out == 0.0 || (here == before && i % 3 != 0) {
+                continue;
+            }
+            let r = reach(s) * out;
             let side = inw(s).cross(Vec3::Y);
-            m.beam(at(s, -1.0, top - 0.45 - 0.7), at(s, r * 0.5, top - 0.45 - 0.45), side, 0.22, 0.7);
-            m.beam(at(s, r * 0.5, top - 0.45 - 0.3), at(s, r + 0.2, top - 0.45 - 0.12), side, 0.18, 0.3);
-            i += 2 + (hash(q + 930) * 3.0) as usize;
-            q += 1;
+            let deep = 0.5 + 0.3 * hash(i as u32 + 930);
+            m.beam(at(s, -1.0, top - 0.45 - deep), at(s, r * 0.5, top - 0.45 - deep * 0.6), side, 0.2, deep);
+            m.beam(at(s, r * 0.5, top - 0.45 - 0.25), at(s, r - 0.1, top - 0.45 - 0.1), side, 0.16, 0.25);
         }
-        // the canopy's struts: uneven, slanted, from the deck up under the ribs
-        let m = self.t(Surf::Pale);
-        for (o, lean) in [(-0.7f32, 6.0f32), (-0.33, 4.0), (0.23, 7.0), (0.67, 3.0)] {
-            let s = (o + 1.0) * 0.5;
-            let wl = (gw(s) - 1.0).min(reach(s) + 3.0);
+        // the canopy's struts: two only, near the balcony's ends and not alike (out of the game camera's view of the
+        // vehicle), tapering up, each with a saddle the robots hung a cable over
+        for (s, lean, base_r) in [(0.13f32, 5.0f32, 0.75f32), (0.86, 2.5, 0.6)] {
+            let wl = (gw(s) - 1.5).min(reach(s) + 2.0).max(2.0);
             let foot = at(s, wl, 0.0);
-            let head = at(s, (wl * 0.25 + lean * 0.3).min(reach(s) * 0.8), top - 0.5);
+            let head = at(s, (wl * 0.3 + lean * 0.3).min(reach(s) * 0.7), top - 0.5);
             let d = head - foot;
-            m.spindle(foot, d.normalize(), d.length(), 3, 8, |s| lerp(0.7, 0.4, s));
+            let m = self.t(Surf::Pale);
+            m.tone = 0.7;
+            m.spindle(foot, d.normalize(), d.length(), 4, 10, |q| lerp(base_r, base_r * 0.4, q));
             m.cuboid(foot + Vec3::Y * 0.25, Vec3::X * 0.9, Vec3::Y * 0.25, Vec3::Z * 0.9);
+            m.tone = 1.0;
+            // the saddle, two thirds up, and the cable over it: down to the deck on one side, to the wall on the other
+            let sad = foot + d * 0.66;
+            let a = self.t(Surf::Adapt);
+            a.cuboid(sad, inw(s) * 0.35, Vec3::Y * 0.22, inw(s).cross(Vec3::Y) * 0.35);
+            let m = self.t(Surf::Matte);
+            let to_wall = at(s, -0.2, sad.y - y - 1.5);
+            let to_deck = foot + inw(s) * 1.4 + Vec3::Y * 0.1;
+            for (p0, p1, sag) in [(sad + Vec3::Y * 0.3, to_wall, 1.2f32), (sad + Vec3::Y * 0.3, to_deck, 0.6)] {
+                let pts: Vec<Vec3> = (0..=12)
+                    .map(|q| {
+                        let t = q as f32 / 12.0;
+                        p0.lerp(p1, t) - Vec3::Y * (sag * 4.0 * t * (1.0 - t))
+                    })
+                    .collect();
+                for w in pts.windows(2) {
+                    m.beam(w[0], w[1], Vec3::Y.cross(w[1] - w[0]).normalize_or(Vec3::X), 0.07, 0.07);
+                }
+            }
         }
         // the control desks along the lip: three sizes, in uneven groups, two turned to face each other across a
         // gap, a few still lit
@@ -1368,10 +1478,11 @@ impl Ctx<'_> {
             if size > 1.5 {
                 m.cuboid(c + Vec3::Y * (2.0 * ht + 0.45) - inw2 * 0.25, along * 0.7, Vec3::Y * 0.35, inw2 * 0.1);
             }
+            // what still lights is AHIMSA's dim green
             let lit = [true, false, true, false, false, true, false, true][kk];
             if lit {
-                let g = self.t(if kk == 5 { Surf::Green } else { Surf::Ember });
-                g.tone = if kk == 2 { 0.35 } else { 1.0 };
+                let g = self.t(Surf::Green);
+                g.tone = if kk == 5 { 0.7 } else if kk == 2 { 0.18 } else { 0.32 };
                 g.cuboid(c + Vec3::Y * (2.0 * ht + 0.14) + inw2 * 0.08, along * (size * 0.35), Vec3::Y * 0.02, inw2 * 0.16);
                 g.tone = 1.0;
             }
@@ -1381,7 +1492,7 @@ impl Ctx<'_> {
         self.lamps.push((mid, [0.9, 0.9, 1.0], 9000.0, 60.0));
         // the robots' additions: a cable run along the back wall and down to their lamp, a work lamp on a bracket,
         // a plate patched over a hole in the deck
-        let m = self.t(Surf::Adapt);
+        let m = self.t(Surf::Matte);
         let run: Vec<Vec3> = (0..=24).map(|i| at(lerp(0.2, 0.62, i as f32 / 24.0), 0.6, 3.2 - 0.35 * ((i % 4) as f32 * 0.5).sin())).collect();
         for p in run.windows(2) {
             m.beam(p[0], p[1], Vec3::Y, 0.09, 0.09);
@@ -1410,6 +1521,45 @@ impl Ctx<'_> {
             }
         }
         m.tone = 1.0;
+        // centuries: junk swept against the back wall in two piles, a cable sagging from the canopy's ribs, and two
+        // lamps on brackets long dead (one hanging by its wire)
+        let m = self.t(Surf::Rib);
+        for (s, n) in [(0.27f32, 9u32), (0.74, 6)] {
+            for q in 0..n {
+                let h = |i: u32| hash(q * 17 + i + (s * 1000.0) as u32);
+                let c = at(s + (h(0) - 0.5) * 0.05, 1.2 + 2.2 * h(1), 0.0);
+                let yaw = h(2) * PI;
+                let (sn, cs) = yaw.sin_cos();
+                let (sx, sy, sz) = (0.25 + 0.6 * h(3), 0.1 + 0.35 * h(4), 0.2 + 0.5 * h(5));
+                m.cuboid(c + Vec3::Y * (sy + 0.3 * h(6)), Vec3::new(cs, 0.2 * (h(7) - 0.5), sn) * sx, Vec3::Y * sy, Vec3::new(-sn, 0.0, cs) * sz);
+            }
+        }
+        let m = self.t(Surf::Matte);
+        // (near the balcony's end, out of the game camera's look down the nave)
+        let (c0, c1) = (at(0.16, 2.5, top - 1.3), at(0.24, 4.0, top - 1.2));
+        let pts: Vec<Vec3> = (0..=16).map(|q| {
+            let t = q as f32 / 16.0;
+            c0.lerp(c1, t) - Vec3::Y * (3.5 * 4.0 * t * (1.0 - t))
+        }).collect();
+        for w in pts.windows(2) {
+            m.beam(w[0], w[1], Vec3::Y.cross(w[1] - w[0]).normalize_or(Vec3::X), 0.08, 0.08);
+        }
+        for (k, s) in [0.31f32, 0.79].into_iter().enumerate() {
+            let foot = at(s, 0.5, 3.0);
+            let head = at(s, 2.6, 4.4);
+            let m = self.t(Surf::Adapt);
+            m.beam(foot, head, Vec3::Y, 0.1, 0.1);
+            let d = self.t(Surf::Dark);
+            if k == 0 {
+                d.cuboid(head - Vec3::Y * 0.2, Vec3::X * 0.26, Vec3::Y * 0.12, Vec3::Z * 0.26);
+            } else {
+                // fallen off its bracket, hanging by the wire
+                let m = self.t(Surf::Matte);
+                m.beam(head, head - Vec3::Y * 1.6 + inw(s) * 0.2, Vec3::X, 0.03, 0.03);
+                let d = self.t(Surf::Dark);
+                d.cuboid(head - Vec3::Y * 1.85 + inw(s) * 0.2, Vec3::new(0.2, 0.1, 0.1), Vec3::new(-0.06, 0.12, 0.0), Vec3::Z * 0.22);
+            }
+        }
     }
 
     fn terrace(&mut self, pi: usize) {

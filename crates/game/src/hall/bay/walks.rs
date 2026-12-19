@@ -67,15 +67,31 @@ impl Ctx<'_> {
             let seed = wi as u32 * 7717 + 13;
             match w.kind {
                 WalkKind::Balcony | WalkKind::Terrace => {
-                    self.plates(&ww, Surf::Deck, 2.4, 3.4, 0.14, seed);
+                    // the balcony: one grating strip along its walking line, and some plates gone (the frame under
+                    // them showing); the terraces plain
+                    let balcony = w.kind == WalkKind::Balcony;
+                    self.plates(&ww, Surf::Deck, 2.4, 3.4, balcony, if balcony { 0.15 } else { 0.0 }, seed);
                     self.shelf_body(&ww, w.kind == WalkKind::Balcony, seed);
                 }
                 WalkKind::Ramp | WalkKind::Landing => {
-                    self.plates(&ww, Surf::Deck, 2.4, 2.6, 0.0, seed);
+                    self.plates(&ww, Surf::Deck, 2.4, 2.6, false, 0.0, seed);
                     self.ramp_body(&ww, w, seed);
+                    if w.kind == WalkKind::Ramp {
+                        self.ramp_kit(&ww, seed);
+                    }
                 }
                 WalkKind::Catwalk | WalkKind::Scaffold | WalkKind::Inside => {
                     self.planks(&ww, w.kind, seed);
+                    // the way off the balcony: the catwalk that leaves it carries a string of lamps
+                    let by = bay.walks.iter().find(|b| b.kind == WalkKind::Balcony).map(|b| b.pts[0].y as f32);
+                    if w.kind == WalkKind::Catwalk
+                        && let Some(by) = by
+                    {
+                        let (a, b) = (ww.p[0].y, ww.p[ww.p.len() - 1].y);
+                        if (a - by).abs() < 0.6 || (b - by).abs() < 0.6 {
+                            self.lamp_string(&ww, (b - by).abs() < (a - by).abs(), seed);
+                        }
+                    }
                 }
                 WalkKind::Floor => {}
             }
@@ -84,9 +100,12 @@ impl Ctx<'_> {
     }
 
     /// Plates on a floor: about `along` by `across` metres, seams between them (the base under them shows), a few
-    /// shades, some stepped, flush with the walk's top; a share of them (`grates`) open gratings over the base.
-    fn plates(&mut self, w: &W, s: Surf, along: f32, across: f32, grates: f32, seed: u32) {
+    /// shades, some stepped, flush with the walk's top; with `strip` the middle column is one long grating, and a share
+    /// (`missing`) of the plates are gone, the joists under them showing.
+    #[allow(clippy::too_many_arguments)]
+    fn plates(&mut self, w: &W, s: Surf, along: f32, across: f32, strip: bool, missing: f32, seed: u32) {
         let mut grid: Vec<[Vec3; 4]> = Vec::new();
+        let mut gone: Vec<[Vec3; 4]> = Vec::new();
         let gap = 0.05;
         let n = w.p.len();
         // the base, a little under the plates: what the seams show
@@ -130,8 +149,14 @@ impl Ctx<'_> {
                     if a1 <= a0 {
                         continue;
                     }
-                    if h(2) < grates {
-                        grid.push([w.grid(i, a0, b0), w.grid(i, a1, b0), w.grid(i, a1, b1), w.grid(i, a0, b1)]);
+                    let q = [w.grid(i, a0, b0), w.grid(i, a1, b0), w.grid(i, a1, b1), w.grid(i, a0, b1)];
+                    if strip && j == k / 2 {
+                        grid.push(q);
+                        continue;
+                    }
+                    // gone in small clusters (by row pairs), never in the grating column
+                    if hash(seed.wrapping_add((row / 2) * 977 + j as u32 * 31 + 5)) < missing * 1.6 && h(3) < 0.65 {
+                        gone.push(q);
                         continue;
                     }
                     m.tone = 0.85 + 0.28 * h(0);
@@ -165,6 +190,136 @@ impl Ctx<'_> {
             }
             m.tone = 1.0;
             let _ = across;
+        }
+        // where plates are gone: the joists they sat on, the bed below dark
+        m.tone = 0.8;
+        for q in gone {
+            let along = q[1] - q[0];
+            for t in [0.08f32, 0.5, 0.92] {
+                let (a, b) = (q[0] + along * t, q[3] + along * t);
+                m.beam(a - Vec3::Y * 0.055, b - Vec3::Y * 0.055, Vec3::Y, 0.04, 0.06);
+            }
+        }
+        m.tone = 1.0;
+    }
+
+    /// The robots' kit where a freight ramp leaves a terrace (its upper end), against the wall: a ladder up the
+    /// wall, junction boxes, a vent; the small detail gathers where they work.
+    fn ramp_kit(&mut self, w: &W, seed: u32) {
+        let nave = self.bay.nave;
+        let n = w.p.len();
+        let top = if w.p[0].y > w.p[n - 1].y { 0 } else { n - 1 };
+        let p = w.p[top];
+        let p64 = |p: Vec3| sim::math::V3::new(p.x as f64, p.y as f64, p.z as f64);
+        let th = nave.theta(p64(p));
+        let inw = v(nave.inward(th));
+        let along = inw.cross(Vec3::Y);
+        let wall = v(nave.inset(th, 0.25, p.y as f64));
+        if wall.distance(p) > 30.0 {
+            return;
+        }
+        let h = |i: u32| hash(seed.wrapping_add(i * 37 + 1100));
+        let side = if h(0) < 0.5 { 1.0 } else { -1.0 };
+        let o = wall + along * (side * (3.0 + 2.0 * h(1)));
+        // the ladder: two rails and rungs, 6 m up the wall to a hatch box
+        let m = self.t(Surf::Adapt);
+        for e in [-0.3f32, 0.3] {
+            m.beam(o + along * e + inw * 0.2, o + along * e + inw * 0.2 + Vec3::Y * 6.0, inw, 0.04, 0.04);
+        }
+        let mut y = 0.3;
+        while y < 6.0 {
+            m.beam(o + inw * 0.2 + Vec3::Y * y - along * 0.3, o + inw * 0.2 + Vec3::Y * y + along * 0.3, Vec3::Y, 0.025, 0.025);
+            y += 0.35;
+        }
+        let d = self.t(Surf::Dark);
+        d.cuboid(o + Vec3::Y * 6.5 + inw * 0.3, along * 0.8, Vec3::Y * 0.5, inw * 0.3);
+        // junction boxes, stepped, at robot height, a conduit between them
+        let j = o - along * (side * (2.2 + h(2)));
+        d.cuboid(j + Vec3::Y * 1.4 + inw * 0.25, along * 0.45, Vec3::Y * 0.6, inw * 0.25);
+        d.cuboid(j + Vec3::Y * 1.2 + inw * 0.25 - along * (side * 1.1), along * 0.3, Vec3::Y * 0.35, inw * 0.2);
+        d.cuboid(j + Vec3::Y * 2.2 + inw * 0.3, along * 0.2, Vec3::Y * 0.2, inw * 0.3);
+        let mm = self.t(Surf::Matte);
+        mm.beam(j + Vec3::Y * 2.0 + inw * 0.15, o + Vec3::Y * 2.0 + inw * 0.15, inw, 0.06, 0.06);
+        // a vent: a box with louvres, low on the wall
+        let vc = o + along * (side * (1.6 + h(3))) + Vec3::Y * 0.7;
+        let d = self.t(Surf::Dark);
+        d.cuboid(vc + inw * 0.2, along * 0.7, Vec3::Y * 0.5, inw * 0.2);
+        for q in 0..4 {
+            d.cuboid(vc + inw * 0.43 + Vec3::Y * (-0.3 + 0.2 * q as f32), along * 0.6, Vec3::Y * 0.03, inw * 0.04);
+        }
+        // a lit tag: AHIMSA's green on the junction box, dim
+        let g = self.t(Surf::Green);
+        g.tone = 0.25;
+        g.cuboid(j + Vec3::Y * 1.75 + inw * 0.51, along * 0.12, Vec3::Y * 0.05, inw * 0.01);
+        g.tone = 1.0;
+    }
+
+    /// A string of small warm lamps on a sagging wire along a catwalk's outer rail, from its end on the balcony: the
+    /// way down reads from the start. A post with a lamp each side of where it leaves the balcony.
+    fn lamp_string(&mut self, w: &W, from_end: bool, seed: u32) {
+        let mut pts = w.p.clone();
+        let (mut lo, mut hi) = (w.lo.clone(), w.hi.clone());
+        let _ = &mut lo;
+        if from_end {
+            pts.reverse();
+            lo.reverse();
+            hi.reverse();
+        }
+        let n = pts.len();
+        let total = length(&pts);
+        let reach = total.min(140.0);
+        let side_at = |i: usize| -> Vec3 {
+            let d = flat(pts[(i + 1).min(n - 1)] - pts[i.saturating_sub(1)]);
+            Vec3::Y.cross(d).normalize_or(Vec3::X)
+        };
+        // the two posts at the balcony: either side of the catwalk's start
+        let (p0, s0) = (pts[0], side_at(0));
+        let half = (hi[0] - lo[0]) * 0.5 + 0.25;
+        for e in [-1.0f32, 1.0] {
+            let foot = p0 + s0 * (e * half);
+            let m = self.t(Surf::Adapt);
+            m.beam(foot, foot + Vec3::Y * 3.2, Vec3::X, 0.09, 0.09);
+            m.cuboid(foot + Vec3::Y * 0.15, Vec3::X * 0.3, Vec3::Y * 0.15, Vec3::Z * 0.3);
+            self.t(Surf::Lamp).cuboid(foot + Vec3::Y * 3.35, Vec3::X * 0.2, Vec3::Y * 0.15, Vec3::Z * 0.2);
+            self.lamps.push((foot + Vec3::Y * 3.0, [1.0, 0.74, 0.48], 3000.0, 22.0));
+        }
+        // the wire: posts every 7 m on the outer edge, sagging between, a bulb every 1.75 m
+        let at = |d: f32| -> (Vec3, Vec3) {
+            let (p, dir) = point_at(&pts, d / total.max(1e-3));
+            (p, dir)
+        };
+        let post = 7.0;
+        let k = (reach / post) as usize;
+        let mut bulbs = 0u32;
+        for j in 0..k {
+            let (pa, da) = at(j as f32 * post);
+            let (pb, db) = at((j + 1) as f32 * post);
+            let (sa, sb) = (Vec3::Y.cross(flat(da)).normalize_or(Vec3::X), Vec3::Y.cross(flat(db)).normalize_or(Vec3::X));
+            let i = ((j as f32 * post / total) * (n - 1) as f32) as usize;
+            // the walk's hi edge (its sides turn round when it is walked from its end)
+            let off = (hi[i.min(n - 1)] - 0.1) * if from_end { -1.0 } else { 1.0 };
+            let (a, b) = (pa + sa * off + Vec3::Y * 2.3, pb + sb * off + Vec3::Y * 2.3);
+            let m = self.t(Surf::Adapt);
+            m.beam(a - Vec3::Y * 2.3, a + Vec3::Y * 0.1, Vec3::X, 0.04, 0.04);
+            let wire: Vec<Vec3> = (0..=8).map(|q| {
+                let t = q as f32 / 8.0;
+                a.lerp(b, t) - Vec3::Y * (0.5 * 4.0 * t * (1.0 - t))
+            }).collect();
+            let mm = self.t(Surf::Matte);
+            for ww in wire.windows(2) {
+                mm.beam(ww[0], ww[1], Vec3::Y.cross(ww[1] - ww[0]).normalize_or(Vec3::X), 0.02, 0.02);
+            }
+            for q in [2usize, 6] {
+                let c = wire[q] - Vec3::Y * 0.12;
+                // a few dead
+                let dead = hash(seed.wrapping_add(bulbs * 7 + 3)) < 0.2;
+                let l = self.t(if dead { Surf::Dark } else { Surf::Lamp });
+                l.cuboid(c, Vec3::X * 0.09, Vec3::Y * 0.11, Vec3::Z * 0.09);
+                bulbs += 1;
+            }
+            if j % 2 == 0 {
+                self.lamps.push((wire[4] - Vec3::Y * 0.3, [1.0, 0.74, 0.48], 1500.0, 14.0));
+            }
         }
     }
 
@@ -285,18 +440,19 @@ impl Ctx<'_> {
         }
         // a line of light tucked under the lip's step: the balcony's, and the loading terrace's; most of it dead now,
         // a few lengths still lit, one flickering low
-        if balcony || to_floor {
+        // (the balcony's only, in short lengths: long thin strips under the terraces' lips read as stray lines)
+        if balcony {
             let pts: Vec<Vec3> = (0..n).map(|i| w.at(i, w.lo[i] + 0.25) - Vec3::Y * 0.9).collect();
             let mut i = 0;
             let mut k = 0u32;
             while i + 1 < n {
-                let len = 2 + (hash(seed + k * 3 + 1) * 5.0) as usize;
+                let len = 1 + (hash(seed + k * 3 + 1) * 2.0) as usize;
                 let j = (i + len).min(n - 1);
                 let h = hash(seed + k * 3 + 2);
                 if h < 0.35 {
                     let g = self.t(Surf::Glow);
-                    g.tone = if h < 0.1 { 0.3 } else { 1.0 };
-                    g.glow_line(&pts[i..=j], 0.1);
+                    g.tone = if h < 0.1 { 0.2 } else { 0.5 };
+                    g.glow_line(&pts[i..=j], 0.3);
                     g.tone = 1.0;
                 }
                 i = j;
@@ -407,7 +563,8 @@ impl Ctx<'_> {
     /// spans, brackets to the wall along it.
     fn planks(&mut self, w: &W, kind: WalkKind, seed: u32) {
         let n = w.p.len();
-        let m = self.t(Surf::Adapt);
+        // steel deck plates across (salvaged, so a little uneven in shade), metre-wide, thin seams: metal, not boards
+        let m = self.t(Surf::Deck);
         let mut k = 0u32;
         for i in 0..n - 1 {
             let seg = w.p[i].distance(w.p[i + 1]);
@@ -415,15 +572,14 @@ impl Ctx<'_> {
                 continue;
             }
             let along = (w.p[i + 1] - w.p[i]) / seg;
-            let c = (seg / 0.62).ceil().max(1.0) as usize;
+            let c = (seg / 1.2).ceil().max(1.0) as usize;
             for j in 0..c {
                 let t = (j as f32 + 0.5) / c as f32;
                 let h = |q: u32| hash(seed.wrapping_add(k * 13 + q));
                 let (a, b) = (w.grid(i, t, 0.0), w.grid(i, t, 1.0));
-                let short = 0.15 * h(1);
-                let mid = (a + b) * 0.5 - Vec3::Y * 0.06 + (b - a) * (short * 0.5 * if h(2) < 0.5 { 1.0 } else { -1.0 });
-                m.tone = 0.72 + 0.4 * h(0);
-                m.cuboid(mid, (b - a) * (0.5 - short * 0.5), Vec3::Y * 0.06, along * (seg / c as f32 * 0.5 - 0.035));
+                let mid = (a + b) * 0.5 - Vec3::Y * 0.04;
+                m.tone = 0.8 + 0.18 * h(0);
+                m.cuboid(mid, (b - a) * 0.5, Vec3::Y * 0.04, along * (seg / c as f32 * 0.5 - 0.02));
                 k += 1;
             }
         }
@@ -431,7 +587,8 @@ impl Ctx<'_> {
         // chords under both edges, cross beams, and on the long spans a truss
         let long = kind == WalkKind::Catwalk;
         let depth = if long { 1.5 } else { 0.4 };
-        let m = self.t(Surf::Dark);
+        let m = self.t(Surf::Matte);
+        m.tone = 1.8;
         let chord = |side: f32, dy: f32| -> Vec<Vec3> {
             (0..n).map(|i| w.at(i, lerp(w.lo[i] + 0.15, w.hi[i] - 0.15, side)) - Vec3::Y * dy).collect()
         };
@@ -482,9 +639,12 @@ impl Ctx<'_> {
                 let (p, d) = point_at(&w.p, j as f32 / k as f32);
                 let side = Vec3::Y.cross(flat(d)).normalize_or(Vec3::X);
                 let i = (j * (n - 1) / k).min(n - 1);
-                let at = p + side * (w.hi[i] - 0.1) + Vec3::Y * (RAIL as f32 + 0.35);
-                self.t(Surf::Lamp).cuboid(at, d * 0.12, Vec3::Y * 0.1, side * 0.12);
-                self.lamps.push((at + Vec3::Y * 0.3, [1.0, 0.76, 0.5], 1800.0, 18.0));
+                // on a pole above the rail, big enough to read from the balcony across the hall
+                let foot = p + side * (w.hi[i] - 0.1);
+                let at = foot + Vec3::Y * 3.0;
+                self.t(Surf::Adapt).beam(foot, at, d, 0.06, 0.06);
+                self.t(Surf::Lamp).cuboid(at + Vec3::Y * 0.15, d * 0.22, Vec3::Y * 0.16, side * 0.22);
+                self.lamps.push((at, [1.0, 0.74, 0.48], 2600.0, 22.0));
             }
         }
     }
@@ -512,7 +672,8 @@ impl Ctx<'_> {
             if keep.last() != pts.last() {
                 keep.push(*pts.last().unwrap());
             }
-            let post_s = if adapted { Surf::Adapt } else { Surf::Dark };
+            // posts and bars matte: thin satin bars catch the bright haze and read as shimmering lines from afar
+            let post_s = Surf::Matte;
             for (k, p) in keep.iter().enumerate() {
                 let m = self.t(post_s);
                 let w = if adapted { 0.06 + 0.03 * hash(seed + ri as u32 * 97 + k as u32) } else { 0.045 };
@@ -523,16 +684,18 @@ impl Ctx<'_> {
             }
             for p in keep.windows(2) {
                 let side = Vec3::Y.cross(p[1] - p[0]);
+                let m = self.t(Surf::Matte);
                 if adapted {
-                    let m = self.t(Surf::Adapt);
+                    m.tone = 2.4;
                     m.beam(p[0] + Vec3::Y * rail, p[1] + Vec3::Y * rail, side, 0.05, 0.05);
                     m.beam(p[0] + Vec3::Y * 0.6, p[1] + Vec3::Y * 0.6, side, 0.035, 0.035);
                 } else {
-                    self.t(Surf::Metal).beam(p[0] + Vec3::Y * rail, p[1] + Vec3::Y * rail, side, 0.035, 0.03);
-                    let m = self.t(Surf::Dark);
+                    m.tone = 1.6;
+                    m.beam(p[0] + Vec3::Y * rail, p[1] + Vec3::Y * rail, side, 0.035, 0.03);
                     m.beam(p[0] + Vec3::Y * 0.6, p[1] + Vec3::Y * 0.6, side, 0.025, 0.025);
                     m.beam(p[0] + Vec3::Y * 0.08, p[1] + Vec3::Y * 0.08, side, 0.015, 0.08);
                 }
+                m.tone = 1.0;
             }
         }
     }

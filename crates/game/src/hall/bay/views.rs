@@ -369,7 +369,8 @@ pub fn shots(bay: &Bay) -> Vec<Shot> {
                     continue;
                 }
                 let (_, em, okm) = framing(eye, to, fov, &[mouth]);
-                let score = -(fv - 0.5).abs() * 12.0 + if okm && em < 0.95 { 1.5 } else { 0.0 }
+                // the vehicle filling a good part of the frame, so no half of it is empty haze
+                let score = -(fv - 0.58).abs() * 12.0 + if okm && em < 0.95 { 1.5 } else { 0.0 }
                     + count_layers(eye, to, fov) as f32 * 0.8
                     - (fov - 55.0) / 15.0 * 0.4
                     + (rel.normalize().dot(fa)).max(0.0) * 1.5
@@ -433,4 +434,46 @@ impl AnyHit for std::ops::RangeInclusive<f32> {
         }
         false
     }
+}
+
+/// The in-game tour of the route (the `--bot` walker in the great hall): the route in the world and where along it
+/// (metres) to take pictures: on the balcony, on the first freight ramp down, on the robots' bridge to the vehicle,
+/// and at the cut opening.
+pub fn tour() -> (Vec<sim::math::V3>, Vec<(f64, &'static str)>) {
+    let bay = sim::places::hall::bay();
+    let local = sim::places::bay::route::route(bay);
+    let world: Vec<sim::math::V3> = local.iter().map(|p| bay.world(*p)).collect();
+    let mut along = vec![0.0];
+    for w in local.windows(2) {
+        along.push(along.last().unwrap() + w[0].distance_to(w[1]));
+    }
+    let total = *along.last().unwrap();
+    // what each route point stands on
+    let kind = |p: sim::math::V3| {
+        let probe = sim::math::V3::new(p.x, p.y + 0.6, p.z);
+        bay.walks
+            .iter()
+            .filter(|w| w.kind != WalkKind::Floor)
+            .filter_map(|w| w.top_at(probe).filter(|t| (t - p.y).abs() < 0.8).map(|_| w.kind))
+            .min_by_key(|k| match k {
+                WalkKind::Ramp => 0,
+                WalkKind::Catwalk => 1,
+                _ => 2,
+            })
+    };
+    let kinds: Vec<Option<WalkKind>> = local.iter().map(|p| kind(*p)).collect();
+    let first_ramp = kinds.iter().position(|k| *k == Some(WalkKind::Ramp)).map_or(total * 0.35, |i| along[i] + 12.0);
+    // the bridge: the last run of catwalk before the end
+    let bridge = match kinds.iter().rposition(|k| *k == Some(WalkKind::Catwalk)) {
+        Some(e) => {
+            let mut s = e;
+            while s > 0 && kinds[s - 1] == Some(WalkKind::Catwalk) {
+                s -= 1;
+            }
+            (along[s] + along[e]) * 0.5
+        }
+        None => total * 0.85,
+    };
+    let marks = vec![(4.0, "balcony"), (first_ramp, "ramp"), (bridge, "bridge"), ((total - 16.0).max(0.0), "opening")];
+    (world, marks)
 }

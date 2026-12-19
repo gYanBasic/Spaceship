@@ -30,6 +30,22 @@ impl M {
     pub fn is_empty(&self) -> bool {
         self.idx.is_empty()
     }
+    /// How many vertices so far (to weather what was added after).
+    pub fn verts(&self) -> usize {
+        self.pos.len()
+    }
+    /// Weathers the vertices from `from` on: f(position, normal) gives a shade multiplier and a wear (0 clean, 1
+    /// worn), which the plate shader adds to the roughness (soot and grime are dull, clean metal keeps its sheen).
+    pub fn weather(&mut self, from: usize, f: impl Fn(Vec3, Vec3) -> (f32, f32)) {
+        for i in from..self.pos.len() {
+            let (k, wear) = f(Vec3::from(self.pos[i]), Vec3::from(self.nrm[i]));
+            let c = &mut self.col[i];
+            c[0] *= k;
+            c[1] *= k;
+            c[2] *= k;
+            c[3] = 1.0 - wear.clamp(0.0, 1.0);
+        }
+    }
     pub fn triangles(&self) -> usize {
         self.idx.len() / 3
     }

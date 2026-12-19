@@ -67,6 +67,8 @@ pub struct HazeShape {
     pub low: Vec3,
     pub high: Vec3,
     pub glow: Vec3,
+    /// how strongly the core is blown towards its colour (see look::CORE)
+    pub core_gain: f32,
 }
 
 fn lin(hex: u32) -> Vec3 {
@@ -87,6 +89,7 @@ impl Default for HazeShape {
             low: lin(super::look::FOG_LOW),
             high: lin(super::look::FOG_HIGH),
             glow: Vec3::new(0.93, 0.9, 1.0) * 2.1,
+            core_gain: super::look::CORE,
         }
     }
 }
@@ -156,6 +159,7 @@ fn follow_camera(shape: Option<Res<HazeShape>>, mut q: Query<(&Camera, &GlobalTr
         h.low = shape.low.extend(shape.from);
         h.high = shape.high.extend(shape.to);
         h.glow = shape.glow.extend(0.0);
+        h.warm.w = shape.core_gain;
         let clip_from_view = cam.clip_from_view();
         h.world_from_clip = gt.to_matrix() * clip_from_view.inverse();
         let p = gt.translation();

@@ -84,6 +84,12 @@ fn fragment(
         plating(in, pbr_input.material.base_color.rgb),
         pbr_input.material.base_color.a,
     );
+    // wear, carried in the vertex colour's alpha: soot and grime are duller than the clean satin round them
+@if(VERTEX_COLORS) {
+    let wear = 1.0 - in.color.a;
+    pbr_input.material.perceptual_roughness = clamp(pbr_input.material.perceptual_roughness + wear * 0.5, 0.04, 1.0);
+    pbr_input.material.base_color.a = 1.0;
+}
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
