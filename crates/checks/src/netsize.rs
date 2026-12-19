@@ -66,7 +66,7 @@ pub fn run() -> Result<(), String> {
         let h: Value = serde_json::from_slice(&buf[4..4 + n]).map_err(|e| e.to_string())?;
         // JS key order (serde_json's map is sorted)
         for key in [
-            "t", "me", "cfg", "shut", "sys", "crew", "M", "mobs", "bolts", "mines", "meta", "ev",
+            "t", "me", "cfg", "shut", "sys", "crew", "M", "mobs", "bolts", "charges", "rack", "meta", "ev",
         ] {
             if let Some(v) = h.get(key) {
                 add(&mut part, key, v.to_string().len());

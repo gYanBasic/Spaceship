@@ -22,6 +22,11 @@ pub const ROBOT_KG: f64 = 80.0;
 pub const ROBOT_LIFE: f64 = 9.0;
 /// a change of speed (m/s) in one step that takes a robot's feet away
 pub const KNOCK: f64 = 2.4;
+/// a lightning strike on a robot: life it takes, seconds it seizes the robot, and strikes before the robot's actuators
+/// burn for good
+pub const ZAP_HARM: f64 = 2.2;
+pub const ZAP_JAM: f64 = 1.1;
+pub const ZAP_WEAR: f64 = 5.0;
 /// capsule middle when standing
 const H: f64 = 0.88;
 /// gravity on a standing robot (m/s²)
@@ -114,6 +119,10 @@ pub struct Mob {
     pub limp: f64,
     pub stall: f64,
     pub rest: f64,
+    /// seconds a lightning strike keeps it seized (mode "jolt")
+    pub jam: f64,
+    /// lightning strikes taken: each one jams it longer, and past ZAP_WEAR its actuators are burnt for good
+    pub wear: f64,
     /// the fighter's stamp of the blow that last struck it, so each blow strikes once (-1: none yet)
     pub hit_by: i32,
     pub grab: f64,
@@ -395,6 +404,8 @@ impl Sim {
             limp,
             stall,
             rest: 0.0,
+            jam: 0.0,
+            wear: 0.0,
             hit_by: -1,
             grab: 0.0,
             seed,
@@ -601,6 +612,19 @@ impl Sim {
                     self.zm(zid).jerk = 1.0;
                 }
                 if t > 0.8 {
+                    self.mob_set(zid, "walk");
+                }
+            }
+            "jolt" => {
+                // seized by a lightning strike: it stops where it stands, shudders and its light stutters
+                lit = if self.random() < 0.5 { 1.0 } else { 0.05 };
+                turn = 0.0;
+                goal = zyaw;
+                if self.random() < 0.3 {
+                    self.zm(zid).jerk = 1.0;
+                }
+                let z = self.mobs.get(zid);
+                if z.t > z.jam {
                     self.mob_set(zid, "walk");
                 }
             }
@@ -1057,6 +1081,50 @@ impl Sim {
         }
         if chain(&k).is_some() && self.random() < if is_leg(&k) { 0.55 } else { 0.75 } {
             self.sever_mob(zid, &k, how.dir); // the blade takes what it went through
+        }
+    }
+    /// A lightning strike of strength k (1 for a first strike, less for one that jumped on). Temporary first: it chips
+    /// a little life and seizes the robot where it stands, a little longer with each strike it has taken. Permanent
+    /// last: past ZAP_WEAR strikes its actuators are burnt and it walks slower for good. A robot already down only
+    /// twitches. It never takes a limb.
+    pub fn shock_mob(&mut self, zid: MobId, k: f64, at: V3, dir: V3) {
+        if !self.mobs.get(zid).alive {
+            return;
+        }
+        let wear = {
+            let z = self.zm(zid);
+            z.wear += k;
+            z.wear
+        };
+        self.hurt_mob(zid, ZAP_HARM * k, MobHow::new("shock", at, dir, 0.3));
+        let z = self.mobs.get(zid);
+        if !z.alive {
+            return;
+        }
+        if z.rag {
+            for id in z.parts.ids() {
+                if let Some(rb) = self.parts[id].rb {
+                    let kick = rand3(self).scale(1.6 * k);
+                    let b = &mut self.world.bodies[rb];
+                    let v = V3::from(b.linvel()) + kick;
+                    b.set_linvel(v.r(), true);
+                }
+            }
+            return;
+        }
+        let jam = ZAP_JAM * k * (1.0 + 0.3 * (wear - 1.0).max(0.0)).min(2.5);
+        let z = self.zm(zid);
+        z.jam = if z.mode == "jolt" { (z.jam - z.t).max(0.0) + jam } else { jam };
+        z.grab = 0.0;
+        z.jerk = 1.0;
+        let burnt = wear >= ZAP_WEAR && wear - k < ZAP_WEAR;
+        if burnt {
+            z.pace *= 0.6;
+        }
+        self.mob_set(zid, "jolt");
+        if burnt {
+            let p = self.mobs.get(zid).pos.set_y(1.2);
+            self.emit("burnt", ev!["p" => p]);
         }
     }
     /// A limb comes off whole, and what hangs below it with it.

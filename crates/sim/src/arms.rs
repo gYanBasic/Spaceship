@@ -78,7 +78,8 @@ pub const ARMS: [Arm; 4] = [
         hip: true,
         skills: &["attack", "bash", "dodge", "jump"],
     },
-    // mines: a short launcher held at the hip like the gun. Left click lobs a sticky mine, E sets them all off.
+    // lightning charges (still named mines for fighter.rs): a rack held at the hip like the gun. Left click throws a
+    // charge, E sets them all off.
     Arm {
         name: "mines",
         hands: 2,
@@ -116,7 +117,8 @@ pub mod HARM {
     pub const MALLET: f64 = 9.0;
     pub const BOLT: f64 = 1.7;
     pub const BEAM: f64 = 13.0;
-    pub const MINE: f64 = 7.0;
+    /// one lightning strike from a charge
+    pub const ZAP: f64 = 2.5;
 }
 /// JS `HARM[mode]` for a fighter's mode: None for modes that do no harm by themselves.
 pub fn harm_of(mode: &str) -> Option<f64> {
@@ -130,7 +132,7 @@ pub fn harm_of(mode: &str) -> Option<f64> {
         "mallet" => HARM::MALLET,
         "bolt" => HARM::BOLT,
         "beam" => HARM::BEAM,
-        "mine" => HARM::MINE,
+        "mine" => HARM::ZAP,
         _ => return None,
     })
 }

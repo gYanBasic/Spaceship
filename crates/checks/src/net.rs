@@ -142,11 +142,11 @@ pub fn run() -> Result<(), String> {
         );
     }
     println!(
-        "player 2 mirror: me {} arm {} bolts {} mines {} time {}",
+        "player 2 mirror: me {} arm {} bolts {} charges {} time {}",
         m.me,
         m.arm,
         m.bolts.len(),
-        m.mines.len(),
+        m.charges.len(),
         fixed(m.time, 2)
     );
     if bad > 0 {

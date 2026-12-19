@@ -87,6 +87,9 @@ pub struct Room {
     pub style_id: Option<String>,
     pub style: Option<Value>,
     pub glass: bool,
+    /// there is air to breathe and to carry lightning (`"air": false` in the data starts it vented). Game state, like
+    /// a shut door: venting a room changes it.
+    pub air: bool,
     /// indices in ShipMap::doors
     pub doors: Vec<usize>,
     pub players: Vec<Spot>,
@@ -276,6 +279,7 @@ impl ShipMap {
                 style_id: if style.is_some() { style_id } else { None },
                 style,
                 glass: r.get("glass").and_then(Value::as_bool).unwrap_or(false),
+                air: r.get("air").and_then(Value::as_bool).unwrap_or(true),
                 doors: Vec::new(),
                 players: pts("players"),
                 robots: pts("robots"),

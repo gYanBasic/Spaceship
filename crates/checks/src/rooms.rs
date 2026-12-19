@@ -354,7 +354,7 @@ pub fn run() -> Result<(), String> {
         if beam.is_none_or(|b| b.x < wall_x - 0.6) {
             fail("the beam went through the wall");
         }
-        // mines lobbed at a spot behind the wall
+        // lightning charges thrown at a spot behind the wall
         s.reset();
         s.equip("mines");
         let mut stuck: Vec<(String, V3)> = Vec::new();
@@ -370,9 +370,9 @@ pub fn run() -> Result<(), String> {
                     stuck.push((e.text("what").unwrap_or("").to_string(), e.v3("p").unwrap_or_default()));
                 }
             }
-            for m in &s.mines.list {
+            for m in &s.charges.list {
                 if m.p.x < wall_x - 1.05 {
-                    fail("a mine flew through the wall");
+                    fail("a charge flew through the wall");
                 }
             }
         }
@@ -381,7 +381,7 @@ pub fn run() -> Result<(), String> {
             .map(|(w, p)| format!("{w} at {}, {}", f2(p.x), f2(p.y)))
             .collect();
         println!(
-            "mines lobbed over the west wall: {}",
+            "charges thrown over the west wall: {}",
             if said.is_empty() {
                 "none stuck".into()
             } else {
@@ -389,7 +389,7 @@ pub fn run() -> Result<(), String> {
             }
         );
         if !stuck.iter().any(|(w, _)| w == "wall") {
-            fail("no mine stuck to the wall");
+            fail("no charge stuck to the wall");
         }
     }
 
@@ -552,22 +552,22 @@ pub fn run() -> Result<(), String> {
             got
         };
         let bolts = shoot(&mut s, "gun", 240, 30, "attack");
-        let mines = shoot(&mut s, "mines", 480, 120, "attack");
+        let zaps = shoot(&mut s, "mines", 480, 120, "attack");
         let dealt = |e: &Event| e.num("dealt").unwrap_or(0.0);
         println!(
-            "\nfabricator (armour 2) from {}, {}: bolts {} hits, {} stopped by armour; mines {} hits, dealt {}",
+            "\nfabricator (armour 2) from {}, {}: bolts {} hits, {} stopped by armour; lightning {} strikes, dealt {}",
             f1(s.f().pos.x),
             f1(s.f().pos.z),
             bolts.len(),
             bolts.iter().filter(|e| e.flag("armor") == Some(true)).count(),
-            mines.len(),
-            mines.iter().map(|e| f1(dealt(e))).collect::<Vec<_>>().join(", ")
+            zaps.len(),
+            zaps.iter().map(|e| f1(dealt(e))).collect::<Vec<_>>().join(", ")
         );
         if bolts.is_empty() || bolts.iter().any(|e| dealt(e) > 0.0) {
             fail("bolts did not reach the fabricator, or got through its armour");
         }
-        if !mines.iter().any(|e| dealt(e) > 0.0) {
-            fail("mines did no harm to the fabricator");
+        if !zaps.iter().any(|e| dealt(e) > 0.0) {
+            fail("lightning did no harm to the fabricator");
         }
         // melee: walk up to the fabricator and swing
         s.reset();

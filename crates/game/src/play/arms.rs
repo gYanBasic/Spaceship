@@ -1,16 +1,17 @@
-//! How the mallet, the gun, the mine launcher, their light and the killing blows look (src/armsview.js). Steel is
-//! solid; laser light is heat: red with a white core. Cyan is the shield only. Each fighter carries its own weapons
-//! and its own shots; the blasts of mines and the arcs of killing cuts belong to the whole field.
+//! How the mallet, the gun, their light and the killing blows look (src/armsview.js). Steel is solid; laser light is
+//! heat: red with a white core. Cyan is the shield only. Each fighter carries its own weapons and its own shots; the
+//! arcs of killing cuts belong to the whole field. The lightning charges are drawn in play::charges.
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use sim::mines::MINE;
 use std::collections::VecDeque;
 
 use super::plasma::{FireMaterial, FireU, Fx, Gain, lit};
 use super::view::forms::{self, aim_q, along_z, bar, cylinder};
 use super::view::{Bits, Cam, Dice, EventExt, Seen, ViewSet};
 use crate::voxels::linear;
+
+mod charges;
 
 /// The weapons' colours (sRGB).
 mod c {
@@ -34,7 +35,8 @@ impl Plugin for ArmsPlugin {
             .init_resource::<Field>()
             .add_systems(Startup, setup)
             .add_systems(Update, react.in_set(ViewSet::React))
-            .add_systems(Update, (draw, field).in_set(ViewSet::Draw));
+            .add_systems(Update, (draw, field).in_set(ViewSet::Draw))
+            .add_plugins(charges::ChargesPlugin);
     }
 }
 
@@ -46,8 +48,6 @@ struct Shop {
     bolt_core_mat: Handle<StandardMaterial>,
     bolt_shell_mat: Handle<StandardMaterial>,
     ball: Handle<Mesh>,
-    sphere: Handle<Mesh>,
-    ring: Handle<Mesh>,
 }
 
 fn setup(
@@ -91,8 +91,6 @@ fn setup(
             ..default()
         }),
         ball: meshes.add(forms::ball(1)),
-        sphere: meshes.add(forms::ball(3)),
-        ring: meshes.add(forms::ring(0.92, 1.0, 64)),
     };
     commands.insert_resource(shop);
 }
@@ -119,9 +117,6 @@ struct Kit {
     glow: Entity,
     gun: Entity,
     cells: [Handle<StandardMaterial>; 3],
-    launcher: Entity,
-    lip: Handle<StandardMaterial>,
-    mines: Vec<(Entity, Entity, Handle<StandardMaterial>)>,
     bolts: Vec<Entity>,
     beam: Entity,
     core: Entity,
@@ -327,124 +322,6 @@ fn new_kit(
             }
         })
         .id();
-    // mine launcher: a stubby wide barrel over a revolving drum of mines, bone stock
-    let lip = glow_mat(mats, 0.6 * g);
-    let launcher = commands
-        .spawn((
-            Transform::IDENTITY.with_scale(v(1.3, 1.3, 1.25)),
-            Visibility::Hidden,
-            Name::new("launcher"),
-        ))
-        .with_children(|l| {
-            part(l, meshes, shop, bar(0.16, 0.2, 0.5, 0.05), c::BONE, v(0.0, 0.0, -0.18));
-            part(
-                l,
-                meshes,
-                shop,
-                bar(0.11, 0.2, 0.08, 0.03),
-                c::BONE2,
-                v(0.0, -0.03, -0.46),
-            );
-            part(
-                l,
-                meshes,
-                shop,
-                bar(0.06, 0.18, 0.08, 0.02),
-                c::INK,
-                v(0.0, -0.17, -0.2),
-            );
-            part(
-                l,
-                meshes,
-                shop,
-                along_z(cylinder(0.15, 0.15, 0.22, 6)),
-                c::INK2,
-                v(0.0, 0.02, 0.06),
-            );
-            for i in 0..6 {
-                let a = i as f32 / 6.0 * std::f32::consts::TAU;
-                let at = v(a.cos() * 0.1, 0.02 + a.sin() * 0.1, 0.06);
-                part(l, meshes, shop, along_z(cylinder(0.045, 0.045, 0.23, 6)), c::DARK, at);
-            }
-            part(
-                l,
-                meshes,
-                shop,
-                along_z(cylinder(0.105, 0.115, 0.5, 8)),
-                c::STEEL,
-                v(0.0, 0.06, 0.4),
-            );
-            part(
-                l,
-                meshes,
-                shop,
-                along_z(cylinder(0.125, 0.125, 0.07, 8)),
-                c::INK,
-                v(0.0, 0.06, 0.62),
-            );
-            l.spawn((
-                Mesh3d(meshes.add(along_z(cylinder(0.127, 0.127, 0.025, 8)))),
-                MeshMaterial3d(lip.clone()),
-                Transform::from_xyz(0.0, 0.06, 0.58),
-            ));
-        })
-        .id();
-    // a sticky mine: a dark puck on four claws, bone band, one light that blinks faster as it is about to go
-    let mut mines = Vec::new();
-    for _ in 0..12 {
-        let lm = glow_mat(mats, 1.6 * g);
-        let mut light = Entity::PLACEHOLDER;
-        let e = commands
-            .spawn((Transform::IDENTITY, Visibility::Hidden, Name::new("mine")))
-            .with_children(|mm| {
-                part(
-                    mm,
-                    meshes,
-                    shop,
-                    along_z(cylinder(0.11, 0.12, 0.07, 8)),
-                    c::INK2,
-                    v(0.0, 0.0, 0.035),
-                );
-                part(
-                    mm,
-                    meshes,
-                    shop,
-                    along_z(cylinder(0.122, 0.122, 0.025, 8)),
-                    c::BONE2,
-                    v(0.0, 0.0, 0.03),
-                );
-                part(
-                    mm,
-                    meshes,
-                    shop,
-                    along_z(cylinder(0.05, 0.06, 0.03, 8)),
-                    c::DARK,
-                    v(0.0, 0.0, 0.08),
-                );
-                for i in 0..4 {
-                    let a = i as f32 / 4.0 * std::f32::consts::TAU + 0.78;
-                    mm.spawn((
-                        Mesh3d(meshes.add(bar(0.025, 0.025, 0.09, 0.005))),
-                        MeshMaterial3d(shop.mats[&c::INK].clone()),
-                        Transform::from_xyz(a.cos() * 0.12, a.sin() * 0.12, 0.0).with_rotation(Quat::from_euler(
-                            EulerRot::XYZ,
-                            a.sin() * 0.9,
-                            -a.cos() * 0.9,
-                            0.0,
-                        )),
-                    ));
-                }
-                light = mm
-                    .spawn((
-                        Mesh3d(meshes.add(along_z(cylinder(0.03, 0.03, 0.03, 6)))),
-                        MeshMaterial3d(lm.clone()),
-                        Transform::from_xyz(0.0, 0.0, 0.1),
-                    ))
-                    .id();
-            })
-            .id();
-        mines.push((e, light, lm));
-    }
     // laser light: a hard white core in a flat red shell
     let mut bolts = Vec::new();
     for _ in 0..16 {
@@ -537,9 +414,6 @@ fn new_kit(
         glow,
         gun,
         cells,
-        launcher,
-        lip,
-        mines,
         bolts,
         beam,
         core,
@@ -593,10 +467,7 @@ fn draw(
             k.trail.clear();
         }
         let Some(f) = seen.crew.get(i) else {
-            for e in [k.mallet, k.gun, k.launcher, k.ball, k.beam, k.smear] {
-                show(&mut tf, e, false);
-            }
-            for &(e, _, _) in &k.mines {
+            for e in [k.mallet, k.gun, k.ball, k.beam, k.smear] {
                 show(&mut tf, e, false);
             }
             for &e in &k.bolts {
@@ -606,16 +477,9 @@ fn draw(
         };
         let (p, q) = (f.wp, f.wq);
         let d = q * Vec3::Z;
-        let (mv, gv, lv) = (f.arm == "mallet", f.arm == "gun", f.arm == "mines");
+        let (mv, gv) = (f.arm == "mallet", f.arm == "gun");
         show(&mut tf, k.mallet, mv);
         show(&mut tf, k.gun, gv);
-        show(&mut tf, k.launcher, lv);
-        if lv {
-            put(&mut tf, k.launcher, p, aim_q(d, Vec3::Y));
-            if let Some(mut m) = mats.get_mut(&k.lip) {
-                *m = laser(c::LASER, if f.mode == "fire" { 1.6 } else { 0.6 } * g);
-            }
-        }
         if mv {
             // the striking face leads the way the head is travelling
             let flat = if ["windup", "swing", "charge", "recover"].contains(&f.mode) && !f.over {
@@ -755,44 +619,10 @@ fn draw(
                 t.scale = Vec3::new(1.0, 1.0, len);
             }
         }
-        // this fighter's mines
-        let mut mine_list = seen.mines.iter().filter(|m| m.by == f.i);
-        for (e, light, lm) in &k.mines {
-            let Some(m) = mine_list.next() else {
-                show(&mut tf, *e, false);
-                continue;
-            };
-            show(&mut tf, *e, true);
-            let q = match m.n {
-                Some(n) => forms::face(n),
-                None => Quat::from_euler(EulerRot::XYZ, m.t * 9.0, m.t * 4.0, 0.0),
-            };
-            put(&mut tf, *e, m.p, q);
-            let left = m.fuse.max(0.0);
-            let on = !m.stuck || (now as f32 * (9.0 + (MINE::FUSE as f32 - left) * 34.0)).sin() > 0.0;
-            let white = on && left < 0.4 && m.stuck;
-            if let Some(mut mat) = mats.get_mut(lm) {
-                *mat = laser(if white { c::CORE } else { c::LASER }, if on { 1.6 * g } else { 0.0 });
-            }
-            if let Ok((mut t, _)) = tf.get_mut(*light) {
-                t.scale = Vec3::splat(if on { 1.3 } else { 0.8 });
-            }
-        }
     }
 }
 
-// ---------------------------------------------------------------- blasts and arcs, and the events
-
-struct Blast {
-    t: f32,
-    p: Vec3,
-    fire: Entity,
-    fire_mat: Handle<FireMaterial>,
-    ring: Entity,
-    ring_mat: Handle<StandardMaterial>,
-    shell: Entity,
-    shell_mat: Handle<StandardMaterial>,
-}
+// ---------------------------------------------------------------- arcs, and the events
 
 struct Arc {
     e: Entity,
@@ -801,12 +631,10 @@ struct Arc {
     life: f32,
 }
 
-/// What burns in the field for a moment: mines going off, and the arcs of killing cuts.
+/// What burns in the field for a moment: the arcs of killing cuts.
 #[derive(Resource, Default)]
 struct Field {
-    blasts: Vec<Blast>,
     arcs: Vec<Arc>,
-    want_blasts: Vec<Vec3>,
     want_arcs: Vec<(Mesh, f32)>,
 }
 
@@ -910,36 +738,6 @@ fn react(
                 }
             }
             "equip" => fx.ring(p, Vec3::Y, 0.8, 0xf3e9d2),
-            "lob" => {
-                fx.ring(p, e.p("d"), 0.4, 0xfffaf0);
-                fx.puff(p, 0.35, 0.2, dice);
-                kick(&mut cam, 0.06);
-            }
-            "stick" => {
-                let n = e.p("n");
-                fx.ring(p, n, 0.3, c::LASER);
-                for _ in 0..4 {
-                    let v = n * 3.0 + Vec3::new(dice.r(4.0), dice.r(4.0) + 1.0, dice.r(4.0));
-                    fx.spark(p, v, Some(c::LASER), dice);
-                }
-            }
-            "trigger" => fx.ring(p, Vec3::Y, 0.6, c::LASER),
-            "blast" => {
-                // white-hot in the middle, red outside, and a pale shockwave running out along the ground and
-                // through the air at the speed the physics uses
-                field.want_blasts.push(p);
-                for i in 0..34 {
-                    let v = Vec3::new(dice.r(2.0), dice.r(2.0) + 0.45, dice.r(2.0)).normalize_or(Vec3::Y)
-                        * (7.0 + dice.next() * 12.0);
-                    let tint = [c::CORE, c::LASER, 0xb80d08][i % 3];
-                    fx.spark(p, v, Some(tint), dice);
-                }
-                if p.y < 1.2 {
-                    bits.dust(Vec3::new(p.x, 0.0, p.z), 26, 10.0, dice);
-                }
-                let near = (1.0 - cam.focus.distance(p) / 14.0).max(0.0);
-                kick(&mut cam, 0.25 + 0.35 * near);
-            }
             "zdie" => {
                 // a robot's end, the same three ways as the giant's, smaller
                 kick(&mut cam, 0.14);
@@ -1009,93 +807,21 @@ fn react(
     }
 }
 
-/// Blasts and arcs: made, grown, burnt out.
-#[allow(clippy::too_many_arguments)]
+/// Arcs: made, grown, burnt out.
 fn field(
     mut commands: Commands,
     seen: Res<Seen>,
-    shop: Res<Shop>,
     gain: Res<Gain>,
     mut field: ResMut<Field>,
-    mut dice: ResMut<Dice>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut fires: ResMut<Assets<FireMaterial>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
-    mut tf: Query<(&mut Transform, &mut Visibility)>,
 ) {
     let field = &mut *field;
     let (dt, now, g) = (seen.dt, seen.time as f32, gain.0);
-    let place = seen.map == "deep" || seen.map == "hall";
     if seen.reset {
-        for b in field.blasts.drain(..) {
-            for e in [b.fire, b.ring, b.shell] {
-                commands.entity(e).despawn();
-            }
-        }
         for a in field.arcs.drain(..) {
             commands.entity(a.e).despawn();
         }
-    }
-    for p in std::mem::take(&mut field.want_blasts) {
-        let fire_mat = fires.add(FireMaterial {
-            u: FireU {
-                kind: 3,
-                seed: dice.next() * 40.0,
-                gain: g,
-                c: p.extend(0.3),
-                ..default()
-            },
-        });
-        let fire = commands
-            .spawn((
-                Mesh3d(shop.sphere.clone()),
-                MeshMaterial3d(fire_mat.clone()),
-                Transform::from_translation(p).with_scale(Vec3::splat(0.3)),
-                NotShadowCaster,
-                NoFrustumCulling,
-            ))
-            .id();
-        let pale = |op: f32| StandardMaterial {
-            base_color: lit(0xfffaf0, 1.4 * g).with_alpha(op),
-            unlit: true,
-            alpha_mode: AlphaMode::Blend,
-            double_sided: true,
-            cull_mode: None,
-            ..default()
-        };
-        let shell_mat = mats.add(pale(0.1));
-        let shell = commands
-            .spawn((
-                Mesh3d(shop.ball.clone()),
-                MeshMaterial3d(shell_mat.clone()),
-                Transform::from_translation(p).with_scale(Vec3::splat(0.05)),
-                NotShadowCaster,
-                NoFrustumCulling,
-            ))
-            .id();
-        let ring_mat = mats.add(pale(0.85));
-        let y = if place { p.y } else { p.y.min(0.06) + 0.02 };
-        let ring = commands
-            .spawn((
-                Mesh3d(shop.ring.clone()),
-                MeshMaterial3d(ring_mat.clone()),
-                Transform::from_xyz(p.x, y, p.z)
-                    .with_rotation(forms::face(Vec3::Y))
-                    .with_scale(Vec3::splat(0.05)),
-                NotShadowCaster,
-                NoFrustumCulling,
-            ))
-            .id();
-        field.blasts.push(Blast {
-            t: 0.0,
-            p,
-            fire,
-            fire_mat,
-            ring,
-            ring_mat,
-            shell,
-            shell_mat,
-        });
     }
     for (mesh, life) in std::mem::take(&mut field.want_arcs) {
         let mat = fires.add(FireMaterial {
@@ -1116,47 +842,6 @@ fn field(
             .id();
         field.arcs.push(Arc { e, mat, t: 0.0, life });
     }
-    let (big, wave) = (MINE::R as f32, MINE::WAVE as f32);
-    field.blasts.retain_mut(|b| {
-        b.t += dt;
-        let t = b.t;
-        if t > 0.6 {
-            for e in [b.fire, b.ring, b.shell] {
-                commands.entity(e).despawn();
-            }
-            return false;
-        }
-        let r = (t * wave).min(big);
-        let s = 0.3 + 0.62 * (t / 0.1).min(1.0).sqrt() + t * 0.4;
-        if let Ok((mut tr, mut v)) = tf.get_mut(b.fire) {
-            tr.scale = Vec3::splat(s);
-            *v = if t < 0.45 {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            };
-        }
-        if let Some(mut m) = fires.get_mut(&b.fire_mat) {
-            m.u.k = (t / 0.45).min(1.0);
-            m.u.t = now;
-            m.u.c = b.p.extend(s);
-        }
-        if let Ok((mut tr, _)) = tf.get_mut(b.ring) {
-            tr.scale = Vec3::splat(r.max(0.05));
-        }
-        if let Some(mut m) = mats.get_mut(&b.ring_mat) {
-            let op = (0.85 * (1.0 - (t - big / wave).max(0.0) * 3.0)).max(0.0);
-            m.base_color = m.base_color.with_alpha(op);
-        }
-        if let Ok((mut tr, _)) = tf.get_mut(b.shell) {
-            tr.scale = Vec3::splat(r.max(0.05));
-        }
-        if let Some(mut m) = mats.get_mut(&b.shell_mat) {
-            let op = if r < big { 0.1 * (1.0 - r / big) } else { 0.0 };
-            m.base_color = m.base_color.with_alpha(op);
-        }
-        true
-    });
     field.arcs.retain_mut(|x| {
         x.t += dt;
         let k = x.t / x.life;

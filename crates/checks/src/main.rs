@@ -14,7 +14,7 @@ mod idle;
 mod mobwalk;
 mod pack;
 mod robots;
-mod mines;
+mod charges;
 mod same;
 // the fighter's checks
 mod arc;
@@ -61,9 +61,9 @@ const CHECKS: &[(&str, Check, &str)] = &[
         "each weapon: time to kill, what it does, what the killing blow leaves",
     ),
     (
-        "mines",
-        mines::run,
-        "sticky mines: sticking, the blast's push, chains, E, the fighter's safety",
+        "charges",
+        charges::run,
+        "lightning charges: groups, seizing without cutting, wear, no air, the rack, E, kill rates",
     ),
     // the fighter's checks
     ("arc", arc::run, "blade speed through one swing"),

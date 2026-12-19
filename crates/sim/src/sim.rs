@@ -14,7 +14,7 @@ use crate::core::{DT, GROUP, Owner, Part, PartId, Parts, groups};
 use crate::fighter::{Clash, Crew, Fighter, Sword};
 use crate::map::{Box3, BoxOf, Machine, RayHit, ShipMap, Spot, map_named};
 use crate::math::{Q4, Rng, UP, V3, Z, clamp, yaw_dir};
-use crate::mines::Mines;
+use crate::charges::Charges;
 use crate::mobs::Mobs;
 use crate::monster::{HULL_I, HULL_KG, Monster};
 use crate::places::{Solid, Start};
@@ -87,6 +87,9 @@ pub struct Cfg {
     pub players: usize,
     /// gravity as a multiple of normal (in the ship the engine throttle sets it instead)
     pub gravity: f64,
+    /// air in the open places (arena, deep room, great hall); the ship keeps it per room. B vents it to test the
+    /// lightning charges, which need air.
+    pub air: bool,
     /// arena: the open disc of the first demo | ship: the rooms, doors and machines in data/rooms.json | deep: a pit
     /// 24 m deep with a spiral ramp | hall: the great hall
     pub map: String,
@@ -114,6 +117,7 @@ impl Default for Cfg {
             foe: "any".into(),
             players: 1,
             gravity: 1.0,
+            air: true,
             map: "arena".into(),
             arm: None,
             seed: 12345,
@@ -332,7 +336,7 @@ pub struct Sim {
     pub arm: &'static str,
     pub monster: Monster,
     pub arms: Arms,
-    pub mines: Mines,
+    pub charges: Charges,
     pub mobs: Mobs,
     pub ship: Ship,
 }
@@ -369,7 +373,7 @@ impl Sim {
             who: 0,
             monster: Monster::default(),
             arms: Arms::default(),
-            mines: Mines::default(),
+            charges: Charges::default(),
             mobs: Mobs::default(),
             ship: Ship::default(),
         };
@@ -393,7 +397,7 @@ impl Sim {
         self.by_col.clear();
         self.events.clear();
         self.arms = Arms::default();
-        self.mines = Mines::default();
+        self.charges = Charges::default();
         self.log = Log::default();
         self.place = place_named(&self.cfg.map); // a place with ground at any height (the deep room, the great hall)
         self.deep = self.place.is_some();
@@ -1640,7 +1644,7 @@ impl Sim {
             self.bind(c);
             self.step_beam();
         }
-        self.step_mines();
+        self.step_charges();
         for c in 0..n {
             self.bind(c);
             self.strike_machines();

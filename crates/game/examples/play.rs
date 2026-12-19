@@ -5,7 +5,9 @@
 //!   cargo run -p game --example play -- [--map arena|ship|deep|hall] [--arm sword|mallet|gun|mines] [--shots <dir>]
 //!
 //! `--shots <dir>` mutes the sound, lets the pipelines settle with the fight paused, then saves a PNG at fixed moments
-//! of the fight (<map>-<arm>-<n>-<moment>.png) and a line of frame times (<map>-<arm>-fps.txt), and exits.
+//! of the fight (<map>-<arm>-<n>-<moment>.png) and a line of frame times (<map>-<arm>-fps.txt), and exits. With the
+//! lightning charges (`mines`) the moments are instead just after each charge goes off (at most one a second), so the
+//! lightning is in the picture.
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::window::PresentMode;
@@ -215,6 +217,9 @@ struct ShotState {
     finished: bool,
     /// How many of each sim event the view was handed, to show the fight did what the script asked.
     kinds: std::collections::BTreeMap<String, u32>,
+    /// the charges: when the last one went off, and when the last shot was taken
+    zap: Option<f64>,
+    shot_at: f64,
 }
 
 fn shots(
@@ -244,6 +249,9 @@ fn shots(
     state.times.push(time.delta_secs());
     for e in &seen.events {
         *state.kinds.entry(e.kind.to_string()).or_default() += 1;
+        if e.kind == "discharge" && state.zap.is_none() && seen.time > state.shot_at + 1.0 {
+            state.zap = Some(seen.time);
+        }
     }
     if state.waiting {
         game.paused = true;
@@ -255,7 +263,8 @@ fn shots(
         }
         return;
     }
-    if state.next >= MOMENTS.len() {
+    let charges = args.arm == "mines";
+    if state.next >= MOMENTS.len() || (charges && game.sim.time > 16.0) {
         let mut t = state.times.clone();
         t.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let mean = t.iter().sum::<f32>() / t.len().max(1) as f32;
@@ -281,8 +290,14 @@ fn shots(
         state.finished = true;
         return;
     }
-    let (at, name) = MOMENTS[state.next];
+    let (at, name) = if charges {
+        (state.zap.map_or(f64::INFINITY, |t| t + 0.07), "zap")
+    } else {
+        MOMENTS[state.next]
+    };
     if game.sim.time >= at {
+        state.zap = None;
+        state.shot_at = game.sim.time;
         let path = dir.join(format!("{}-{}-{}-{}.png", args.map, args.arm, state.next + 1, name));
         let flag = state.done.clone();
         commands

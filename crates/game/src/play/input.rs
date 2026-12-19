@@ -3,9 +3,9 @@
 //! is what attacks go for. Each frame fills `Game::held[me]`; each press goes through `Game::drivers[me].press`,
 //! exactly as main.js hands them to its Driver.
 //!   WASD move, mouse aim, 1/2/3/4 or X weapon, left click attack (hold to repeat), right click block (not the gun),
-//!   Q thrust (sword) or leap slam (mallet), E loaded move (hold to load) or, with mines, set them all off, F stroke
-//!   direction, O ship systems overlay, Space jump (again in the air: booster down), C dodge, G gravity test (100, 50,
-//!   20, 0, 150%), K places in turn (ship, deep room, great hall), Shift slow motion, T new monster, R reset, P pause,
+//!   Q thrust (sword) or leap slam (mallet), E loaded move (hold to load) or, with the lightning charges, set them all
+//!   off, F stroke direction, O ship systems overlay, Space jump (again in the air: booster down), C dodge, G gravity
+//!   test (100, 50, 20, 0, 150%), B vent the room you stand in or let the air back (the charges need air), K places in turn (ship, deep room, great hall), Shift slow motion, T new monster, R reset, P pause,
 //!   Tab tuning panel. The camera's keys (middle drag, wheel, V) and the look (L) belong to the view.
 //! The slow motion of main.js `tick` is here too: Shift, a short beat of slow motion as the fighter and the giant
 //! meet, and a freeze on impact, all through `Game::speed`.
@@ -439,6 +439,11 @@ fn keys(
         if hit(KeyCode::KeyG) {
             gravity(g, &mut story);
         }
+        if hit(KeyCode::KeyB) {
+            let me = g.me;
+            let p = g.sim.crew[me].f.pos;
+            g.sim.vent(p);
+        }
         if hit(KeyCode::KeyQ) {
             press(g, &mut pointer, &mut lit, &mut pressed, "q", now);
         }
@@ -532,6 +537,9 @@ fn keys_net(
         }
         if hit(KeyCode::KeyG) {
             net::gravity(input, live, clock, story);
+        }
+        if hit(KeyCode::KeyB) {
+            input.cmds.push(("vent".into(), serde_json::Value::Null));
         }
         if hit(KeyCode::KeyF) {
             net::stroke(input, live, story);

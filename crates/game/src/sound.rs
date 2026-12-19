@@ -58,7 +58,11 @@ pub const NAMES: &[&str] = &[
     "lob",
     "stick",
     "trigger",
-    "blast",
+    "discharge",
+    "zap",
+    "fizzle",
+    "dry",
+    "vent",
     "step",
     "notice",
     "zwake",
@@ -116,7 +120,10 @@ pub fn gap(name: &str) -> f64 {
         "zhit" => 0.08,
         "zfall" => 0.1,
         "zdie" => 0.06,
-        "blast" => 0.05,
+        "discharge" => 0.05,
+        "zap" => 0.03,
+        "fizzle" => 0.1,
+        "dry" => 0.25,
         "stick" => 0.04,
         _ => 0.0,
     }
@@ -266,13 +273,19 @@ pub fn voices(name: &str, p: &SoundParams) -> Vec<Voice> {
             v.push(ring(1760.0, 0.14, 0.06, Square));
             v.push(ring(2350.0, 0.1, 0.08, Square));
         }
-        // a deep boom under a hard crack
-        "blast" => {
-            v.push(ring(44.0, 1.0, 0.9, Sine));
-            v.push(ring(90.0 * r, 0.6, 0.45, Sine));
-            v.push(burst(Lowpass, 2600.0, 0.8, 1.0, 0.9, 60.0));
-            v.push(burst(Bandpass, 4200.0, 0.7, 0.45, 0.25, 900.0));
+        // lightning: a hard dry crack with a short thump under it, then the crackle of each strike
+        "discharge" => {
+            v.push(burst(Highpass, 2400.0, 0.7, 0.9, 0.22, 0.0));
+            v.push(burst(Bandpass, 5200.0, 1.2, 0.5, 0.35, 1200.0));
+            v.push(ring(70.0 * r, 0.5, 0.2, Sine));
         }
+        "zap" => {
+            v.push(burst(Bandpass, 3400.0, 3.0, 0.35, 0.16, 6200.0));
+            v.push(ring(110.0 * r, 0.18, 0.12, Square));
+        }
+        "fizzle" => v.push(burst(Highpass, 5000.0, 1.0, 0.16, 0.3, 0.0)),
+        "dry" => v.push(ring(1900.0, 0.08, 0.03, Square)),
+        "vent" => v.push(burst(Lowpass, 1600.0, 0.7, 0.6, 1.2, 300.0)),
         "step" => v.push(burst(Lowpass, 340.0, 1.0, 0.1, 0.07, 120.0)),
         "notice" if !p.robot => v.push(ring(880.0, 0.16, 0.14, Square)),
         // a broken motor groaning
@@ -905,10 +918,10 @@ mod tests {
             let p = peak(&s);
             assert!(p > 0.002 && p < 1.5, "{name} peaks at {p}");
         }
-        // the longest voices: finish's 1.1 s boom, blast's 0.9 s
+        // the longest voices: finish's 1.1 s boom, the vent's 1.2 s hiss
         let n = |name: &str| render(name, &SoundParams::default(), 1).len() as f64 / SR;
         assert!((n("finish") - 1.1).abs() < 0.01);
-        assert!((n("blast") - 0.93).abs() < 0.01);
+        assert!((n("vent") - 1.23).abs() < 0.01);
         assert!((n("trigger") - 0.08).abs() < 0.01);
         // a soft landing and a noticed robot make no sound
         assert!(
@@ -936,8 +949,8 @@ mod tests {
     #[test]
     fn the_same_seed_gives_the_same_sound() {
         assert_eq!(
-            render("blast", &SoundParams::default(), 7),
-            render("blast", &SoundParams::default(), 7)
+            render("discharge", &SoundParams::default(), 7),
+            render("discharge", &SoundParams::default(), 7)
         );
     }
 

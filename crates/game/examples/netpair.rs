@@ -184,10 +184,15 @@ fn compare(host: &Seen, player: &Seen, wire: &HashMap<u32, u32>, robot: &HashMap
     for (a, b) in host.bolts.iter().zip(&player.bolts) {
         d.check(a.p.distance(b.p) < HEAD && a.by == b.by, || "bolt".into());
     }
-    d.check(host.mines.len() == player.mines.len(), || "mines".into());
-    for (a, b) in host.mines.iter().zip(&player.mines) {
-        d.check(a.p.distance(b.p) < HEAD && a.stuck == b.stuck, || "mine".into());
+    d.check(host.charges.len() == player.charges.len(), || "charges".into());
+    for (a, b) in host.charges.iter().zip(&player.charges) {
+        d.check(a.p.distance(b.p) < HEAD && a.stuck == b.stuck, || "charge".into());
     }
+    d.check(
+        host.rack.len() == player.rack.len()
+            && host.rack.iter().zip(&player.rack).all(|(a, b)| (a.0 - b.0).abs() < 0.1 && a.1 == b.1),
+        || "rack".into(),
+    );
     d
 }
 fn frame_ids(f: &game::play::view::sync::Frame) -> [Option<u32>; 6] {
@@ -357,7 +362,7 @@ fn main() {
         .collect();
     let d = compare(&seen_h, &seen_p, &wire, &robot);
     println!(
-        "seen: parts {} (host {}), worst part {:.2} mm and {:.5} a rotation component, fighters {}, robots {}, bolts {}, mines {}, \
+        "seen: parts {} (host {}), worst part {:.2} mm and {:.5} a rotation component, fighters {}, robots {}, bolts {}, charges {}, \
          giant {}; differences {}",
         seen_p.parts.len(),
         seen_h.parts.len(),
@@ -366,7 +371,7 @@ fn main() {
         seen_p.crew.len(),
         seen_p.mobs.len(),
         seen_p.bolts.len(),
-        seen_p.mines.len(),
+        seen_p.charges.len(),
         if seen_p.giant.alive { "standing" } else { "down" },
         d.bad.len()
     );

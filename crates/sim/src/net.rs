@@ -2,7 +2,7 @@
 //! of it to draw.
 //!
 //! A state message is binary: [u32 length][JSON head][part transforms][part shapes]
-//!   head:       time, which fighter is yours, the fighters, the giant, the robots, bolts, mines, new parts, and what
+//!   head:       time, which fighter is yours, the fighters, the giant, the robots, bolts, charges, new parts, and what
 //!               happened
 //!   transforms: the parts that moved since this player last heard: id, attached/on/wide flags, position, rotation;
 //!               then the parts gone
@@ -324,8 +324,13 @@ pub fn encode_state(sim: &mut Sim, me: usize, seen: &mut Seen, events: &[Event])
             ])
         })
         .collect();
-    let mines = sim
-        .mines
+    // each fighter's rack (charges ready, the one being printed as a fraction) and whether there is air where they
+    // stand, for the page's panel
+    let rack = (0..sim.crew.len())
+        .map(|c| Js::A(vec![n(sim.charges.held(c)), Js::B(sim.air_at(sim.crew[c].f.pos))]))
+        .collect();
+    let charges = sim
+        .charges
         .list
         .iter()
         .map(|m| {
@@ -337,7 +342,7 @@ pub fn encode_state(sim: &mut Sim, me: usize, seen: &mut Seen, events: &[Event])
                 n(m.p.z),
                 n(m.t),
                 n(m.fuse),
-                n(if m.part.is_some() || m.ground { 1.0 } else { 0.0 }),
+                n(if m.stuck() { 1.0 } else { 0.0 }),
             ];
             if let Some(v) = m.n {
                 a.extend([n(v.x), n(v.y), n(v.z)]);
@@ -398,7 +403,8 @@ pub fn encode_state(sim: &mut Sim, me: usize, seen: &mut Seen, events: &[Event])
         ),
         ("mobs", Js::A(mobs)),
         ("bolts", Js::A(bolts)),
-        ("mines", Js::A(mines)),
+        ("charges", Js::A(charges)),
+        ("rack", Js::A(rack)),
         ("meta", Js::A(meta)),
         ("ev", Js::A(events.iter().map(event_js).collect())),
     ]);
@@ -600,6 +606,12 @@ pub fn command(sim: &mut Sim, drivers: &mut [Driver], i: usize, k: &str, v: &Val
             }
         }
         "respawn" => sim.respawn_monster(),
+        "vent" => {
+            sim.bind(i);
+            let p = sim.f().pos;
+            sim.vent(p);
+            sim.bind(back);
+        }
         "gravity" => {
             let g = v.as_f64().or_else(|| text.trim().parse::<f64>().ok());
             if let Some(g) = g.filter(|g| g.is_finite()) {
@@ -794,7 +806,7 @@ pub struct MBolt {
     pub pp: V3,
 }
 #[derive(Clone, Debug)]
-pub struct MMine {
+pub struct MCharge {
     pub id: u32,
     pub by: usize,
     pub p: V3,
@@ -827,7 +839,9 @@ pub struct Mirror {
     pub mobs: Vec<u32>,
     pub crew: Vec<MCrew>,
     pub bolts: Vec<MBolt>,
-    pub mines: Vec<MMine>,
+    pub charges: Vec<MCharge>,
+    /// each fighter's rack: charges ready (fractional while one is printed), and air where they stand
+    pub rack: Vec<(f64, bool)>,
     /// what happened, for the view and the sound to drain
     pub events: Vec<Event>,
     pub time: f64,
@@ -989,7 +1003,8 @@ impl Mirror {
             mobs: Vec::new(),
             crew: Vec::new(),
             bolts: Vec::new(),
-            mines: Vec::new(),
+            charges: Vec::new(),
+            rack: Vec::new(),
             events: Vec::new(),
             time: 0.0,
             t0: 0.0,
@@ -1305,11 +1320,11 @@ impl Mirror {
             listed.push(id);
         }
         self.mobs = listed;
-        // bolts and mines keep their place from the last message, so they can be drawn moving between the two
+        // bolts and charges keep their place from the last message, so they can be drawn moving between the two
         let t = jf(&head["t"]);
         let gap = t - self.t1;
         let last_bolt: HashMap<u32, V3> = self.bolts.iter().map(|b| (b.id, b.p)).collect();
-        let last_mine: HashMap<u32, V3> = self.mines.iter().map(|m| (m.id, m.p)).collect();
+        let last_mine: HashMap<u32, V3> = self.charges.iter().map(|m| (m.id, m.p)).collect();
         self.bolts = jlist(&head["bolts"])
             .iter()
             .map(|a| {
@@ -1331,12 +1346,16 @@ impl Mirror {
                 }
             })
             .collect();
-        self.mines = jlist(&head["mines"])
+        self.rack = jlist(&head["rack"])
+            .iter()
+            .map(|a| (jf(&a[0]), a[1].as_bool().unwrap_or(true)))
+            .collect();
+        self.charges = jlist(&head["charges"])
             .iter()
             .map(|a| {
                 let id = jf(&a[0]) as u32;
                 let p = V3::new(jf(&a[2]), jf(&a[3]), jf(&a[4]));
-                MMine {
+                MCharge {
                     id,
                     by: jf(&a[1]) as usize,
                     p,

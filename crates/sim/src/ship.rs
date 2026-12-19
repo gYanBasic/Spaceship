@@ -9,7 +9,6 @@ use crate::arms::{HARM, arm};
 use crate::core::DT;
 use crate::map::{Box3, BoxOf, Door};
 use crate::math::V3;
-use crate::mines::MINE;
 use crate::sim::Sim;
 use crate::systems::Systems;
 
@@ -59,16 +58,6 @@ pub struct Ship {
     /// robots finished at the fabricator and not yet walked out
     pub built: u32,
     pub built_wait: f64,
-}
-
-fn clamp_to(v: f64, a: f64, b: f64) -> f64 {
-    if v < a {
-        a
-    } else if v > b {
-        b
-    } else {
-        v
-    }
 }
 
 impl Sim {
@@ -160,36 +149,6 @@ impl Sim {
             d.sum = 0.0;
             d.t = 0.0;
             self.hit_machine(id, sum, at, "beam");
-        }
-    }
-    /// A mine's blast: every machine within reach and not walled off, by how near it came.
-    pub fn blast_machines(&mut self, at: V3) {
-        if self.systems.is_none() {
-            return;
-        }
-        for k in 0..self.ship.targets.len() {
-            let (b, id) = (self.ship.targets[k].bx, self.ship.targets[k].id.clone());
-            let c = V3::new(
-                clamp_to(at.x, b.x0, b.x1),
-                clamp_to(at.y, b.y0, b.y1),
-                clamp_to(at.z, b.z0, b.z1),
-            );
-            let l = c.distance_to(at);
-            if l >= MINE::R {
-                continue;
-            }
-            if l > 0.1
-                && let Some(map) = &self.map
-                && let Some(w) = map.ray(at, (c - at) / l, l + 0.05)
-                && w.bx.is_none_or(|x| x.of != b.of)
-                && w.t < l - 0.05
-            {
-                continue;
-            }
-            let k = self.near(l);
-            if k > 0.02 {
-                self.hit_machine(&id, HARM::MINE * k, c, "blast");
-            }
         }
     }
     /// A melee strike that reaches a machine or a door: one hit per strike, the same HARM as it would do to the giant.

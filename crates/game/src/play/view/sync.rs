@@ -133,7 +133,7 @@ pub struct SeenBolt {
 }
 
 #[derive(Clone, Debug)]
-pub struct SeenMine {
+pub struct SeenCharge {
     pub by: usize,
     pub p: Vec3,
     /// the face it stuck to
@@ -173,7 +173,9 @@ pub struct Seen {
     pub see_giant: bool,
     pub mobs: Vec<SeenMob>,
     pub bolts: Vec<SeenBolt>,
-    pub mines: Vec<SeenMine>,
+    pub charges: Vec<SeenCharge>,
+    /// each fighter's rack, by crew index: charges ready (fractional while one is printed), and air where they stand
+    pub rack: Vec<(f32, bool)>,
     /// what happened since the last frame, in order
     pub events: Vec<Event>,
 }
@@ -370,17 +372,20 @@ pub fn from_sim(g: &Game, alpha: f32, real: f32, seen: &mut Seen, mem: &mut Memo
             t: b.t as f32,
         });
     }
-    seen.mines.clear();
-    for mn in &s.mines.list {
-        seen.mines.push(SeenMine {
+    seen.charges.clear();
+    for mn in &s.charges.list {
+        seen.charges.push(SeenCharge {
             by: mn.by,
             p: lerp(mn.pp, mn.p, alpha),
             n: mn.n.map(v3),
             t: mn.t as f32,
-            stuck: mn.part.is_some() || mn.ground,
+            stuck: mn.stuck(),
             fuse: mn.fuse as f32,
         });
     }
+    seen.rack = (0..s.crew.len())
+        .map(|c| (s.charges.held(c) as f32, s.air_at(s.crew[c].f.pos)))
+        .collect();
 
     seen.events.clear();
     if stepped {
@@ -411,7 +416,8 @@ pub fn from_mirror(m: &Mirror, events: &[Event], real: f32, seen: &mut Seen, mem
         seen.crew.clear();
         seen.mobs.clear();
         seen.bolts.clear();
-        seen.mines.clear();
+        seen.charges.clear();
+        seen.rack.clear();
         seen.events.clear();
         return;
     }
@@ -535,9 +541,10 @@ pub fn from_mirror(m: &Mirror, events: &[Event], real: f32, seen: &mut Seen, mem
             t: b.t as f32,
         });
     }
-    seen.mines.clear();
-    for mn in &m.mines {
-        seen.mines.push(SeenMine {
+    seen.rack = m.rack.iter().map(|&(n, air)| (n as f32, air)).collect();
+    seen.charges.clear();
+    for mn in &m.charges {
+        seen.charges.push(SeenCharge {
             by: mn.by,
             p: lerp(mn.pp, mn.p, alpha),
             n: mn.n.map(v3),

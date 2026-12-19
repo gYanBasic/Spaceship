@@ -14,6 +14,7 @@ use sim::{Cfg, Event};
 
 use super::input::{self, Clock, GUNS, Lit, Pointer};
 use super::overlay::{FLOWS, Flows, SHIELD_COLOR};
+use super::view::Seen;
 use super::{Game, Play};
 use crate::net::{Live, NetInput, Shared};
 
@@ -215,8 +216,8 @@ pub fn kit(arm: &str, k: &str) -> Option<&'static str> {
         ("gun", "name") => Some("Laser gun"),
         ("gun", "attack") => Some("Laser bolts"),
         ("gun", "bash") => Some("Laser beam (hold to load)"),
-        ("mines", "name") => Some("Sticky mines"),
-        ("mines", "attack") => Some("Throw a mine"),
+        ("mines", "name") => Some("Lightning charges"),
+        ("mines", "attack") => Some("Throw a charge"),
         ("mines", "bash") => Some("Set them all off"),
         (_, "dodge") => Some("Dodge"),
         (_, "jump") => Some("Jump"),
@@ -411,19 +412,29 @@ pub fn line_for(e: &Event, me: usize, arm: &str, held: f64) -> Option<String> {
         "zsever" => format!("Cuts off a robot's {what}"),
         "zdie" => match t("kind").as_str() {
             "cut" => "Robot cut in half".into(),
-            "blunt" if arm == "mines" => "Robot blown apart".into(),
+            "shock" => "Robot burnt out by lightning".into(),
             "blunt" => "Robot smashed to pieces".into(),
             "pierce" => "Robot burned through".into(),
             _ => return None,
         },
-        "stick" if what != "ground" && what != "debris" => format!("Mine sticks to the {what}"),
+        "stick" if what != "ground" && what != "debris" => format!("Charge sticks to the {what}"),
         "trigger" => {
             if n("n") > 1.0 {
-                format!("Sets off {} mines", n("n"))
+                format!("Sets off {} charges", n("n"))
             } else {
-                "Sets off the mine".into()
+                "Sets off the charge".into()
             }
         }
+        "dry" => "The rack is empty: the next charge is printing".into(),
+        "fizzle" => "No air: the charge only flickers".into(),
+        "vent" => {
+            if b("air") {
+                "The air comes back in".into()
+            } else {
+                "Vented: no air, no lightning (B lets it back)".into()
+            }
+        }
+        "burnt" => "A robot's actuators burn out for good".into(),
         "notice" if what != "debris" && what != "robot" => {
             if b("air") {
                 format!("Twists in the air to meet the {what}")
@@ -598,6 +609,7 @@ fn page(
     time: Res<Time<Real>>,
     shared: Option<Res<Shared>>,
     mut net: Option<ResMut<NetInput>>,
+    seen: Res<Seen>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     style(ctx);
@@ -723,6 +735,29 @@ fn page(
                         })
                         .show(ui, |ui| {
                             ui.label(job);
+                        });
+                }
+                // the lightning charges: what is in the rack, and whether there is air for them
+                if arm == "mines"
+                    && let Some(&(held, air)) = seen.rack.get(seen.me)
+                {
+                    let most = sim::charges::CHARGE::RACK;
+                    let n = (held.floor() as usize).min(most);
+                    let text = format!("Rack {n}/{most}{}", if air { "" } else { "   no air" });
+                    egui::Frame::new()
+                        .fill(if air { BONE } else { INK })
+                        .inner_margin(egui::Margin {
+                            left: 14,
+                            right: 14,
+                            top: 9,
+                            bottom: 8,
+                        })
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(text)
+                                    .color(if air { INK } else { BONE })
+                                    .size(15.0),
+                            );
                         });
                 }
             });
