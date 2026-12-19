@@ -115,6 +115,9 @@ pub struct Script {
     /// in the great hall the bot walks the robots' route instead (as the hall check's driver): how far along it is,
     /// and where along it the tour's pictures are taken (crate::hall::bay::views::tour)
     pub tour: Option<Tour>,
+    /// in the climbing place, playing its own window's fighter (host or alone): which part of the climb it is on, and
+    /// when that part began (sim seconds)
+    pub climb: (u8, f64),
 }
 
 /// The bot's walk along the great hall's route.
@@ -835,7 +838,14 @@ fn script(
     mut lit: ResMut<Lit>,
     mut pressed: ResMut<Pressed>,
     seen: Option<Res<crate::play::view::Seen>>,
+    game: Option<ResMut<Game>>,
 ) {
+    if shared.is_none()
+        && s.on
+        && let Some(mut g) = game.filter(|g| g.sim.cfg.map == "climb")
+    {
+        return climb_bot(&mut g, &mut s);
+    }
     let (Some(sh), Some(mut input)) = (shared, input) else {
         return;
     };
@@ -926,6 +936,83 @@ fn script(
         input.presses.push(("attack".into(), false));
         lit.flash("attack", now);
         pressed.0.push("attack");
+    }
+}
+
+/// The bot in the climbing place (`--map climb --bot`, playing its own window's fighter): the sword at work where it
+/// starts (guard, a cut, a cut back, an overhead cut, a thrust, the shield held up), then the run to the tower and up
+/// its ladder to the top. For pictures of strikes and climbing.
+fn climb_bot(g: &mut Game, s: &mut Script) {
+    let me = g.me;
+    let Some(c) = g.sim.crew.get(me) else { return };
+    let f = &c.f;
+    let (p, gy, climbing, t) = (f.pos, f.gy, f.climb.now.is_some(), g.sim.time);
+    let north = V3::new(0.0, 0.0, -1.0);
+    // slowing as it gets there, so it stops where it means to
+    let toward = |x: f64, z: f64| {
+        let d = V3::new(x - p.x, 0.0, z - p.z);
+        if d.length() < 0.2 {
+            None
+        } else {
+            Some(d.normalize().scale((d.length() / 1.5).clamp(0.3, 1.0)))
+        }
+    };
+    let (stage, since) = s.climb;
+    let next = |s: &mut Script| s.climb = (stage + 1, t);
+    let mut wish = V3::ZERO;
+    let mut press: Option<&'static str> = None;
+    let mut block = false;
+    let wait = |secs: f64| t - since > secs;
+    // the sword at work where it stands (guard, cuts both ways, an overhead cut, a thrust, the shield held up), then
+    // the run to the tower and up its ladder
+    match stage {
+        0 if wait(1.0) => {
+            press = Some("attack");
+            next(s);
+        }
+        1 if wait(1.2) => {
+            press = Some("attack");
+            next(s);
+        }
+        2 if wait(1.2) => {
+            if let Some(c) = g.sim.crew.get_mut(me) {
+                c.f.stroke = Some("down");
+            }
+            press = Some("attack");
+            next(s);
+        }
+        3 if wait(1.2) => {
+            if let Some(c) = g.sim.crew.get_mut(me) {
+                c.f.stroke = None;
+            }
+            press = Some("q");
+            next(s);
+        }
+        4 => {
+            block = t - since > 1.0;
+            if wait(2.0) {
+                next(s);
+            }
+        }
+        5 => match toward(sim::climb::place::TOWER.0, 2.0) {
+            Some(d) => wish = d,
+            None => next(s),
+        },
+        6 => {
+            wish = north;
+            if !climbing && gy > 5.0 {
+                next(s);
+            }
+        }
+        _ => {}
+    }
+    let h = &mut g.held[me];
+    h.wish = wish;
+    h.aim = p.add_scaled(if wish.length() > 0.0 { wish } else { north }, 4.0);
+    h.rmb = block;
+    if let Some(k) = press {
+        g.sim.bind(me);
+        g.drivers[me].press(&mut g.sim, k, Some(block));
     }
 }
 

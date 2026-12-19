@@ -34,7 +34,7 @@ pub struct Place {
 }
 
 /// The places with ground at any height (JS PLACES).
-pub const PLACES: [Place; 2] = [
+pub const PLACES: [Place; 3] = [
     // a pit 24 m deep with a spiral ramp (places/deep.rs)
     Place {
         name: "deep",
@@ -48,6 +48,13 @@ pub const PLACES: [Place; 2] = [
         solids: hall::solids,
         start: hall::start,
         pen: 420.0,
+    },
+    // the climbing test: ledges, a ladder up a tower, a machine to climb onto (climb/place.rs)
+    Place {
+        name: "climb",
+        solids: crate::climb::place::solids,
+        start: crate::climb::place::start,
+        pen: 200.0,
     },
 ];
 pub fn place_named(name: &str) -> Option<Place> {
@@ -314,6 +321,8 @@ pub struct Sim {
     /// JS `deep`: true in any place with ground at any height
     pub deep: bool,
     pub deep_solids: Vec<Solid>,
+    /// the carriers' cars (climb::gear), moved by the tick
+    pub cars: Vec<crate::climb::gear::Car>,
     /// the arena's floor (in a place: the giant's pen)
     pub ground: ColliderHandle,
     pub ground_body: RigidBodyHandle,
@@ -360,6 +369,7 @@ impl Sim {
             place: None,
             deep: false,
             deep_solids: Vec::new(),
+            cars: Vec::new(),
             ground: ColliderHandle::invalid(),
             ground_body,
             fixed_body: None,
@@ -421,6 +431,7 @@ impl Sim {
         self.door_cols.clear();
         self.fixed_body = None;
         self.deep_solids.clear();
+        self.cars.clear();
         self.map = if self.deep { None } else { map_named(&self.cfg.map) };
         self.systems = None;
         if self.deep {
@@ -548,16 +559,21 @@ impl Sim {
         let place = self.place.expect("build_deep without a place");
         self.deep_solids = (place.solids)();
         for b in self.deep_solids.clone() {
+            if crate::climb::gear::volume(b.kind) {
+                continue; // a lift's tube, a carrier's shaft: open air
+            }
             let q = Q4::from_array(b.q);
             let c = self.world.insert_collider(
                 ColliderBuilder::cuboid(b.h[0] as f32, b.h[1] as f32, b.h[2] as f32)
                     .position(Pose::from_parts(V3::from_array(b.c).r(), q.r()))
                     .friction(0.3)
-                    .collision_groups(groups(GROUP::GROUND, 0xffff)),
+                    .collision_groups(groups(GROUP::GROUND, 0xffff))
+                    .user_data(crate::climb::tag(b.kind)), // ladder | noclimb, for climbing
                 Some(fixed),
             );
             self.statics.insert(c);
         }
+        self.build_gear();
         let p = place.pen;
         for (x0, x1, z0, z1) in [
             (p - 20.0, p + 20.0, -21.0, -20.0),
@@ -1550,6 +1566,7 @@ impl Sim {
             self.parts[id].save();
         }
         self.tick += 1;
+        self.step_cars();
         if self.tick.is_multiple_of(8) {
             self.heal();
         }

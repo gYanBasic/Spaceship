@@ -3,5 +3,6 @@ pub mod hall;
 pub mod net;
 pub mod play;
 pub mod sound;
+pub mod uiscale;
 pub mod voxels;
 pub mod viewer;

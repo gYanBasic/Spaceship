@@ -41,6 +41,7 @@ pub const LEGS: Legs = Legs {
     ball: 0.85,
     back: 0.5,
     sole: 0.36,
+    drive: 0.0,
 };
 pub const CLAW_GO: f64 = 0.28;
 /// how fast it can shuffle round to face something. A runner close by is quicker

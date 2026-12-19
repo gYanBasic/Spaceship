@@ -5,6 +5,13 @@ pub mod deep;
 pub mod hall;
 
 /// One walkable solid box: centre, half sizes, rotation as a quaternion [x, y, z, w], and what it is.
+///
+/// Two kinds mean something to climbing (crate::climb): `"ladder"` is a ladder, a thin box against a wall or a
+/// platform edge from the lower floor up to the upper lip (turned about y only; climbed from whichever side the
+/// fighter is on); `"noclimb"` is never climbed. Any other solid with a flat top at least 0.6 m deep is a ledge,
+/// pulled up onto when its lip is within reach (2.2 m above the feet). The ship's getting-up pieces are kinds too:
+/// `"grip"` (climbed as a ladder), `"pulse"` (a pad), `"lift"` and `"carrier"` (open air, no collider); what each reads
+/// from its box is in crate::climb::gear.
 #[derive(Clone, Debug)]
 pub struct Solid {
     pub c: [f64; 3],

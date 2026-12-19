@@ -7,6 +7,9 @@ use bevy::prelude::*;
 use super::view::{Seen, ViewSet};
 use crate::hall::deep::Cut;
 
+/// The climbing test place (`--map climb`) is drawn here too: another place with ground at any height.
+mod climb;
+
 /// Metres above the fighter's ground where the room is cut away.
 const CUT: f32 = 3.4;
 
@@ -16,6 +19,7 @@ impl Plugin for DeepPlugin {
     fn build(&self, app: &mut App) {
         // K can reach the deep room from any map, so the cut is always followed
         app.init_resource::<Cut>()
+            .add_plugins(climb::ClimbPlugin)
             .add_systems(Update, cut.in_set(ViewSet::Draw));
     }
 }

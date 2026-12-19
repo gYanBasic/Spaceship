@@ -284,6 +284,10 @@ impl Plugin for UiPlugin {
         if !app.is_plugin_added::<EguiPlugin>() {
             app.add_plugins(EguiPlugin::default());
         }
+        // readable at 4K: egui zoomed to the screen, plus the player's own size (Ctrl+= / Ctrl+-, the panel's slider)
+        if !app.is_plugin_added::<crate::uiscale::UiScalePlugin>() {
+            app.add_plugins(crate::uiscale::UiScalePlugin);
+        }
         app.init_resource::<Story>()
             .init_resource::<Panels>()
             .init_resource::<UiWants>()
@@ -610,6 +614,7 @@ fn page(
     shared: Option<Res<Shared>>,
     mut net: Option<ResMut<NetInput>>,
     seen: Res<Seen>,
+    mut scale: ResMut<crate::uiscale::UiScale>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     style(ctx);
@@ -884,6 +889,17 @@ fn page(
                             }
                             ui.add_space(3.0);
                         }
+                        // the interface's own size, for this session (also Ctrl+= / Ctrl+-)
+                        ui.label("Interface size");
+                        let mut pct = (scale.user * 100.0).round();
+                        let r = ui.add(egui::Slider::new(&mut pct, 50.0..=300.0).step_by(5.0).show_value(false));
+                        if r.changed() {
+                            scale.user = pct / 100.0;
+                        }
+                        if r.drag_stopped() || r.clicked() {
+                            r.surrender_focus();
+                        }
+                        ui.add_space(3.0);
                         let r = ui.add(
                             egui::Button::new(egui::RichText::new("Back to defaults").underline().color(INK))
                                 .frame(false),

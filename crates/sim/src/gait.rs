@@ -27,6 +27,9 @@ pub struct Legs {
     pub ball: f64,
     pub back: f64,
     pub sole: f64,
+    /// 0..1, how much a run lifts the swinging foot like a sprinter's: the heel kicks up high behind first, then the
+    /// knee drives it through (0 keeps the plain arc, as the robots and the monster walk)
+    pub drive: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -216,9 +219,16 @@ impl Gait {
             } else {
                 home
             };
+            let r = if going {
+                l.drive * clamp((v - 2.0) / 3.0, 0.0, 1.0)
+            } else {
+                0.0
+            };
             let e = 0.45 * t + 0.55 * soft(t);
+            let arc = (PI * t.powf(0.85)).sin();
+            let arc = arc + ((PI * t.powf(0.6)).sin() * 1.3 - arc) * r;
             f.p = f.from.lerp(to, e);
-            f.p.y = floor + (PI * t.powf(0.85)).sin() * (l.lift)(if going { v } else { 0.0 });
+            f.p.y = floor + arc * (l.lift)(if going { v } else { 0.0 });
             f.yaw += wrap(yaw - f.yaw) * (dt * 14.0).min(1.0);
             let end = if going && along > 0.2 { -l.heel * go } else { 0.0 };
             f.pitch = f.off + (end - f.off) * soft(clamp(t * 1.3, 0.0, 1.0));

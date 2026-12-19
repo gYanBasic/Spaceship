@@ -8,7 +8,10 @@
 //!   game --mute                            no sound (for test runs)
 //!   game --join <addr> --bot               a scripted player (walks at the giant and attacks; with --arm, that weapon)
 //!   game --host|--join .. --shots <dir>    pictures of the window from the app (4 over --secs seconds, 20 unless
-//!                                          given; a player counts from the host's first message), then exit
+//!                                          given; a player counts from the host's first message), then exit;
+//!                                          --count N for N pictures instead of 4
+//!   game --map climb [--host] --bot        the climbing place, the window's own fighter scripted up a machine and
+//!                                          the tower's ladder
 //!   (a player sees the great hall or the deep room only if started with the same --map as the host)
 //! Looking (the great hall's look test):
 //!   game --place hall|deep                 a free camera in the great hall or the deep room
@@ -54,7 +57,7 @@ fn parse() -> Run {
         burst: 0,
     };
     let (mut looking, mut map, mut arm, mut net, mut mute) = (false, None, None, NetMode::Solo, false);
-    let (mut bot, mut secs) = (false, 20.0);
+    let (mut bot, mut secs, mut count) = (false, 20.0, 4);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -80,6 +83,7 @@ fn parse() -> Run {
                 }
             }
             "--secs" => secs = value.as_deref().and_then(|v| v.parse().ok()).unwrap_or(secs),
+            "--count" => count = value.as_deref().and_then(|v| v.parse().ok()).unwrap_or(count),
             "--map" => map = value,
             "--arm" => arm = value,
             "--host" => {
@@ -123,7 +127,7 @@ fn parse() -> Run {
         Run::Look(look)
     } else {
         let burst = look.burst;
-        let shots = look.shots.map(|d| NetShots { burst, ..NetShots::new(d, secs) });
+        let shots = look.shots.map(|d| NetShots { burst, count, ..NetShots::new(d, secs) });
         Run::Play {
             off: look.off,
             map,
@@ -184,7 +188,7 @@ fn main() -> AppExit {
             script.on = bot;
             cfg.arm = arm;
             // the robots and the giant still assume ground at y = 0, so none in the places (as examples/play.rs)
-            if cfg.map == "deep" || cfg.map == "hall" {
+            if sim::sim::place_named(&cfg.map).is_some() {
                 cfg.mobs = 0;
             }
             let title = match &net {
