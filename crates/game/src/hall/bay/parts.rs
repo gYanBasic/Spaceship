@@ -201,14 +201,24 @@ impl Ctx<'_> {
                 let a = wall_pts(&main, w[0], inset);
                 let b = wall_pts(&main, w[1], inset);
                 for i in 0..a.len() - 1 {
+                    // centuries of grime: runs down from the ledges in uneven widths, darker low down, and soot
+                    // where the lamps and the machines stood
+                    let run = hash(i as u32 / 2 + 50) * 0.5 + hash(i as u32 / 7 + 90) * 0.5;
+                    let low = if bi < 2 { 0.75 } else { 1.0 };
+                    let soot = if hash(i as u32 / 5 + bi as u32 * 977) < 0.12 { 0.6 } else { 1.0 };
+                    m.tone = (0.6 + 0.6 * run) * low * soot;
                     m.quad(a[i], a[i + 1], b[i + 1], b[i]);
                 }
-                // the step between bands: a thin ledge
+                m.tone = 1.0;
+                // the step between bands: a thin ledge, dark with what has settled on it (lit from above, a clean
+                // ledge reads as a bright line running the length of the hall)
                 let s = wall_pts(&main, w[1], 0.0);
                 let s2 = wall_pts(&main, w[1], 1.1);
+                m.tone = 0.4;
                 for i in 0..s.len() - 1 {
                     m.quad(s[i], s[i + 1], s2[i + 1], s2[i]);
                 }
+                m.tone = 1.0;
             }
         }
         // the end wall round the bore: below and above the mouth (an ellipse where the slanted bore meets it)
@@ -239,26 +249,76 @@ impl Ctx<'_> {
             m.quad(Vec3::new(-r, y, -r), Vec3::new(r, y, -r), Vec3::new(r, y, r), Vec3::new(-r, y, r));
             m.tone = 1.0;
         }
-        // the floor of the nave: big plates with seams, darker than the decks
+        // the floor of the nave: big plates with seams, darker than the decks; under them a dark bed (the seams and
+        // the missing plates show it, not the haze below). Centuries down here: plates gone or heaved up, grime in
+        // broad patches, and junk lying about, so the floor breaks up before it meets the haze
         {
-            let m = self.t(Surf::Floor);
             let y = BAY as f32;
             let s = 7.5;
             let (ra, rb) = (nave.ra as f32 + 10.0, nave.rb as f32 + 10.0);
             let (ax, ay) = (v(nave.ax), v(nave.ay));
+            let bed = self.t(Surf::Dark);
+            bed.tone = 0.3;
+            let lo = Vec3::Y * (y - 0.45);
+            bed.quad(centre + lo - ax * ra - ay * rb, centre + lo - ax * ra + ay * rb, centre + lo + ax * ra + ay * rb, centre + lo + ax * ra - ay * rb);
+            bed.tone = 1.0;
             let (na, nb) = ((ra / s) as i32, (rb / s) as i32);
+            let mut junk = Vec::new();
+            let mut holes = Vec::new();
+            let m = self.t(Surf::Floor);
             for i in -na..na {
                 for j in -nb..nb {
                     let c = centre + ax * ((i as f32 + 0.5) * s) + ay * ((j as f32 + 0.5) * s);
                     if nave.k(p64(c)) > 1.0 {
                         continue;
                     }
-                    let h = hash((i * 977 + j * 31 + 5000) as u32);
-                    m.tone = 0.45 + 0.12 * h;
-                    m.cuboid(c + Vec3::Y * (y - 0.15), ax * (s * 0.5 - 0.06), Vec3::Y * 0.15, ay * (s * 0.5 - 0.06));
+                    let hh = |q: i32| hash((i * 977 + j * 31 + 5000 + q * 7919) as u32);
+                    // gone: 12 in a hundred, more of them in clusters
+                    let cluster = hash(((i.div_euclid(3)) * 131 + j.div_euclid(3) * 17 + 333) as u32);
+                    if hh(1) < 0.06 + 0.2 * (cluster - 0.7).max(0.0) / 0.3 {
+                        holes.push(c);
+                        continue;
+                    }
+                    let patch = 0.55 + 0.45 * hash(((i.div_euclid(4)) * 59 + j.div_euclid(4) * 23 + 77) as u32);
+                    m.tone = (0.45 + 0.12 * hh(0)) * (0.6 + 0.6 * patch);
+                    let (hx, hz) = (ax * (s * 0.5 - 0.06), ay * (s * 0.5 - 0.06));
+                    if hh(2) < 0.05 {
+                        // heaved: one edge up on what is under it
+                        let tilt = Vec3::Y * (0.6 + 0.9 * hh(3));
+                        m.cuboid(c + Vec3::Y * (y + 0.2) + tilt * 0.5, hx + tilt * 0.5, Vec3::Y * 0.15, hz);
+                    } else {
+                        m.cuboid(c + Vec3::Y * (y - 0.15), hx, Vec3::Y * 0.15, hz);
+                    }
+                    if hh(4) < 0.035 {
+                        junk.push((c, i * 31 + j));
+                    }
                 }
             }
             m.tone = 1.0;
+            // under the gaps: the joists the plates sat on
+            let m = self.t(Surf::Rib);
+            for c in &holes {
+                for e in [-1.0f32, 1.0] {
+                    m.cuboid(*c + Vec3::Y * (y - 0.35) + ax * (e * s * 0.5), ax * 0.25, Vec3::Y * 0.12, ay * (s * 0.5));
+                }
+            }
+            // junk: fallen plates, crates, a length of girder, a cable coil; robot sized
+            let m = self.t(Surf::Rib);
+            for (c, k) in junk {
+                let hk = |q: u32| hash(k as u32 * 7 + q + 12000);
+                let yaw = hk(0) * PI;
+                let (sn, cs) = yaw.sin_cos();
+                let (dx, dz) = (Vec3::new(cs, 0.0, sn), Vec3::new(-sn, 0.0, cs));
+                for p in 0..(2 + (hk(1) * 4.0) as u32) {
+                    let o = dx * ((hk(p + 2) - 0.5) * 5.0) + dz * ((hk(p + 9) - 0.5) * 5.0);
+                    let (sx, sy, sz) = (0.5 + 2.0 * hk(p + 15), 0.2 + 0.8 * hk(p + 22), 0.4 + 1.4 * hk(p + 29));
+                    let lean = Vec3::Y * ((hk(p + 36) - 0.5) * sx * 0.5);
+                    m.cuboid(c + o + Vec3::Y * (y + sy), dx * sx + lean, Vec3::Y * sy, dz * sz);
+                }
+                if hk(40) < 0.3 {
+                    m.beam(c + Vec3::Y * (y + 0.6) - dx * 7.0, c + Vec3::Y * (y + 1.8) + dx * 7.0, Vec3::Y, 0.6, 1.4);
+                }
+            }
         }
         // conduits and service boxes along the walls at robot height above the floor
         let m = self.t(Surf::Dark);
@@ -273,6 +333,39 @@ impl Ctx<'_> {
             if hash(i as u32 * 7 + 3) < 0.35 {
                 let c = w[0] + inw * 0.9 + Vec3::Y * (BAY as f32 + 1.2);
                 m.cuboid(c, flat(w[1] - w[0]) * 0.9, Vec3::Y * 1.2, inw * 0.5);
+            }
+        }
+        // cables hung along the walls by whoever came after, sagging between their hooks; some cut, hanging free
+        let mut r = sim::places::bay::Dice(self.bay.seed ^ 0xCAB1E);
+        let k = main.len();
+        let m = self.t(Surf::Dark);
+        for _ in 0..22 {
+            let i0 = r.int(0, k as u32 - 20) as usize;
+            let i1 = i0 + r.int(3, 16) as usize;
+            let y0 = r.range(BAY + 40.0, ROOF - 60.0) as f32;
+            let y1 = y0 + r.range(-25.0, 25.0) as f32;
+            let at = |i: usize, y: f32| main[i] + flat(centre - main[i]) * 1.5 + Vec3::Y * y;
+            let (a, b) = (at(i0, y0), at(i1, y1));
+            let sag = r.range(6.0, 30.0) as f32;
+            let cut = r.range(0.0, 1.0) < 0.3;
+            let pts: Vec<Vec3> = (0..=20)
+                .map(|q| {
+                    let t = q as f32 / 20.0;
+                    if cut {
+                        // only its first hook holds: it hangs straight down from it, a little curled
+                        a + Vec3::Y * (-t * (sag * 2.5)) + flat(centre - a) * (t * t * 3.0)
+                    } else {
+                        a.lerp(b, t) - Vec3::Y * (sag * 4.0 * t * (1.0 - t))
+                    }
+                })
+                .collect();
+            let wd = r.range(0.15, 0.4) as f32;
+            for p in pts.windows(2) {
+                m.beam(p[0], p[1], Vec3::Y.cross(p[1] - p[0]).normalize_or(Vec3::X), wd, wd);
+            }
+            // its hooks
+            for q in [a, b].iter().take(if cut { 1 } else { 2 }) {
+                m.cuboid(*q, Vec3::X * 0.5, Vec3::Y * 0.5, Vec3::Z * 0.5);
             }
         }
     }
@@ -353,15 +446,18 @@ impl Ctx<'_> {
                     }
                     let k = (j + 1) % n;
                     let q = (face_q.get(l).copied().unwrap_or(0.95)).min(1.0);
-                    // streaks: some sectors burnt lighter, the rim ablated to a paler grey
-                    let streak = hash(j as u32 / 3 + 4000 + seed);
-                    m.tone = 0.75 + 0.5 * q.powi(3) + 0.25 * streak * q;
+                    // charred black in the middle, the rim ablated to a paler grey, and radial heat streaks: narrow
+                    // sectors burnt lighter or darker, strongest half way out where the flow tore along the face
+                    let streak = hash(j as u32 / 2 + 4000 + seed) - 0.5;
+                    let wide = hash(j as u32 / 9 + 4100 + seed) - 0.5;
+                    let mid = (q * (1.0 - q) * 4.0).max(0.0);
+                    m.tone = (0.4 + 1.7 * q.powf(2.2) + (0.9 * streak + 0.5 * wide) * mid).max(0.25);
                     m.quad(face_rings[l][j], face_rings[l][k], face_rings[l + 1][k], face_rings[l + 1][j]);
                 }
             }
             // courses of tiles: raised rings, stepped, and radial seams every few sectors, so the face reads as plates
             // a robot could stand on, not a smooth dish
-            m.tone = 0.9;
+            m.tone = 1.1;
             for (ci, l) in [3usize, 6, 8, 10, 12, 14, 16].into_iter().enumerate() {
                 let q = face_q[l];
                 let (qa, qb) = (q - 0.45 / rs, q + 0.45 / rs);
@@ -431,13 +527,21 @@ impl Ctx<'_> {
             let m = self.t(Surf::Metal);
             let rim: Vec<Vec3> = (0..=n).map(|j| c + fa * (-1.0) + round[j % n] * (edge(j % n) + 0.15)).collect();
             m.glow_line(&rim, 0.5);
+            // clamps at an uneven pitch, some gone, a few doubled
             let m = self.t(Surf::Vessel);
-            for j in (0..n).step_by(2) {
-                let rr = edge(j);
-                let p = c + fa * (-3.2) + round[j] * (rr + 0.3);
-                let tan = round[(j + n / 4) % n];
-                let h = hash(j as u32 + 300);
-                m.cuboid(p, tan * (0.8 + h), round[j] * 0.35, fa * (1.2 + 1.5 * hash(j as u32 + 301)));
+            let mut j = 0usize;
+            while j < n {
+                let h = |i: u32| hash(j as u32 * 5 + 300 + i);
+                if h(0) > 0.15 {
+                    let rr = edge(j);
+                    let p = c + fa * (-2.6 - 2.0 * h(1)) + round[j] * (rr + 0.3);
+                    let tan = round[(j + n / 4) % n];
+                    m.cuboid(p, tan * (0.5 + 1.6 * h(2)), round[j] * (0.25 + 0.3 * h(3)), fa * (0.8 + 2.2 * h(4)));
+                    if h(5) < 0.25 {
+                        m.cuboid(p + round[j] * 0.5, tan * 0.4, round[j] * 0.25, fa * 0.6);
+                    }
+                }
+                j += 1 + (h(6) * 4.0) as usize;
             }
         }
     }
@@ -482,29 +586,55 @@ impl Ctx<'_> {
             let side = Vec3::Y.cross(out).normalize();
             (v(d.sill), out, side, d.half as f32 + 0.4, d.high as f32)
         });
-        let in_cut = |p: Vec3| {
+        // torched through by hand: the edge is ragged, each plate cut a little further or shorter
+        let in_cut = |p: Vec3, rag: f32| {
             cut.is_some_and(|(sill, out, side, half, high)| {
                 let q = p - sill;
-                q.dot(side).abs() < half && q.y > -0.2 && q.y < high && q.dot(out).abs() < 9.0
+                q.dot(side).abs() < half + 1.4 * rag && q.y > -0.2 - 0.6 * rag && q.y < high + 1.6 * rag && q.dot(out).abs() < 9.0
             })
         };
         // plates missing on the habitat (decay), on its far side from the door
         let mut rr = sim::places::bay::Dice(self.bay.seed ^ 0xBEEF ^ pi as u32);
         let gone = if habitat { Some((rr.int(8, 30) as usize, rr.int(0, n as u32 - 1) as usize)) } else { None };
         let missing = |i: usize, j: usize| gone.is_some_and(|(l0, j0)| i >= l0 && i < l0 + 7 && (j + n - j0) % n < 6);
+        let mut beads = Vec::new();
         {
+            let quad = |i: usize, j: usize| {
+                let k = (j + 1) % n;
+                [rings[i][j], rings[i][k], rings[i + 1][k], rings[i + 1][j]]
+            };
+            let cutq: Vec<Vec<bool>> = (0..levels)
+                .map(|i| {
+                    (0..n)
+                        .map(|j| {
+                            let q = quad(i, j);
+                            in_cut((q[0] + q[1] + q[2] + q[3]) * 0.25, hash((i * 131 + j) as u32 + 7700))
+                        })
+                        .collect()
+                })
+                .collect();
             let m = self.t(Surf::Vessel);
             m.plate = (fa, 2.0);
             for i in 0..levels {
                 for j in 0..n {
-                    let k = (j + 1) % n;
-                    let q = [rings[i][j], rings[i][k], rings[i + 1][k], rings[i + 1][j]];
-                    let mid = (q[0] + q[1] + q[2] + q[3]) * 0.25;
-                    if in_cut(mid) || missing(i, j) {
+                    let q = quad(i, j);
+                    if cutq[i][j] || missing(i, j) {
                         continue;
                     }
                     m.tone = 0.9 + 0.2 * hash((i * 7 + j / 4) as u32 + pi as u32 * 1000);
                     m.quad(q[0], q[1], q[2], q[3]);
+                    // a weld bead along each edge that meets the cut
+                    let (jl, jr) = ((j + n - 1) % n, (j + 1) % n);
+                    for (cut_there, a, b) in [
+                        (i > 0 && cutq[i - 1][j], q[0], q[1]),
+                        (i + 1 < levels && cutq[i + 1][j], q[3], q[2]),
+                        (cutq[i][jl], q[0], q[3]),
+                        (cutq[i][jr], q[1], q[2]),
+                    ] {
+                        if cut_there {
+                            beads.push((a, b));
+                        }
+                    }
                 }
             }
             m.tone = 1.0;
@@ -514,11 +644,25 @@ impl Ctx<'_> {
                 let cc = c0 + fa * (s * l);
                 let rr = pr * prof(s);
                 m.annulus(cc - fa * 0.7, cc + fa * 0.7, rr + 0.5, rr - 0.4, n);
+                // clamps on the collar, as many as were left, wherever they were left
+                let k = 3 + (hash(pi as u32 * 13 + (s * 100.0) as u32) * 9.0) as usize;
+                greeble(m, cc - fa * 1.0, fa, 2.0, rr + 0.5, k, pi as u32 * 7 + (s * 100.0) as u32);
             }
             for k in 0..(l / 9.0) as usize {
                 let s = 0.2 + 0.6 * (k as f32 + 0.5) / (l / 9.0).floor().max(1.0);
                 greeble(m, c0 + fa * (s * l), fa, 2.0, pr * prof(s), 7, pi as u32 * 100 + k as u32);
             }
+        }
+        if !beads.is_empty() {
+            let m = self.t(Surf::Adapt);
+            m.tone = 0.7;
+            for (k, (a, b)) in beads.into_iter().enumerate() {
+                let d = b - a;
+                let out = (a - c0).reject_from(fa).normalize_or(Vec3::Y);
+                let h = hash(k as u32 + 8800);
+                m.cuboid(a.lerp(b, 0.5) + out * 0.1, d * 0.5, out * (0.12 + 0.1 * h), d.cross(out).normalize_or(Vec3::X) * (0.14 + 0.1 * h));
+            }
+            m.tone = 1.0;
         }
         if habitat {
             // inside: the hull's inner skin, darker, so the opening shows an interior
@@ -653,9 +797,14 @@ impl Ctx<'_> {
         panels(m, c + rad * (pod * 0.5 + 2.5) - tan * 5.0 - fa * 6.6, tan * 10.0, fa * 13.2, rad, 3, 4, 0.12, (d * 10.0) as u32);
         let hp = f.axis(d) + rad * (e + pod + 0.6);
         let (hw, hh) = (tan * 4.0, fa * 6.0);
-        let col = if loading { Surf::Glow } else { Surf::Ember };
-        let m = self.t(col);
-        m.glow_line(&[hp - hw - hh, hp + hw - hh, hp + hw + hh, hp - hw + hh, hp - hw - hh], 0.35);
+        // the hatch's frame light: the loading one still lit, the others mostly dead, one or two glowing faintly
+        let h = hash((d * 10.0) as u32 + (phi * 100.0) as u32 + 4400);
+        if loading || h < 0.3 {
+            let m = self.t(if loading { Surf::Glow } else { Surf::Ember });
+            m.tone = if loading { 1.0 } else { 0.4 };
+            m.glow_line(&[hp - hw - hh, hp + hw - hh, hp + hw + hh, hp - hw + hh, hp - hw - hh], 0.35);
+            m.tone = 1.0;
+        }
     }
 
     fn cradle(&mut self, arm: f32) {
@@ -876,9 +1025,11 @@ impl Ctx<'_> {
             }
             if lit {
                 let mid = base + Vec3::Y * (ht * 0.5 - 1.25);
-                let mut lp = circle(mid, Vec3::X, Vec3::Z, rr + 0.8, 96);
-                lp.push(lp[0]);
-                self.t(Surf::Ember).glow_line(&lp, 0.5);
+                // the ring lit in arcs, the rest of it dead
+                let lp = circle(mid, Vec3::X, Vec3::Z, rr + 0.8, 96);
+                let a0 = (hash(s + 21) * 96.0) as usize;
+                let arc: Vec<Vec3> = (0..30).map(|k| lp[(a0 + k) % 96]).collect();
+                self.t(Surf::Ember).glow_line(&arc, 0.5);
                 self.lamps.push((mid, [0.75, 0.62, 1.0], 60_000.0, 90.0));
             }
         } else {
@@ -895,9 +1046,10 @@ impl Ctx<'_> {
                 m.cuboid(cc + rad * (rr + small * 0.9), rad * (small * 0.4), axis * (small * 1.1), rad.cross(axis) * (small * 0.6 + 1.4 * hash(s + k * 3)));
             }
             if lit {
-                let mut lp = circle(cc, u, w, rr - small - 0.4, 96);
-                lp.push(lp[0]);
-                self.t(Surf::Ember).glow_line(&lp, 0.6);
+                let lp = circle(cc, u, w, rr - small - 0.4, 96);
+                let a0 = (hash(s + 23) * 96.0) as usize;
+                let arc: Vec<Vec3> = (0..34).map(|k| lp[(a0 + k) % 96]).collect();
+                self.t(Surf::Ember).glow_line(&arc, 0.6);
                 self.lamps.push((cc, [0.75, 0.62, 1.0], 80_000.0, 110.0));
             }
         }
@@ -1017,18 +1169,23 @@ impl Ctx<'_> {
         m.plate = (Vec3::Y, 2.4);
         let (u, w) = basis(axis);
         // radiator fins in banks up its length, uneven
-        let n_fin = 14;
+        // in uneven banks round it, some gone, thick and thin, deep and shallow
+        let n_fin = 10 + (hash(s + 5) * 8.0) as u32;
         for k in 0..n_fin {
-            let a = TAU * k as f32 / n_fin as f32 + hash(s) * 0.5;
+            if hash(s + k * 41 + 3) < 0.22 {
+                continue;
+            }
+            let a = TAU * (k as f32 + 0.6 * (hash(s + k * 43) - 0.5)) / n_fin as f32 + hash(s) * 0.5;
             let rad = u * a.cos() + w * a.sin();
-            let mut y = 6.0;
+            let thick = 0.15 + 0.3 * hash(s + k * 47);
+            let mut y = 4.0 + 10.0 * hash(s + k * 53);
             let mut j = 0u32;
             while y < l - 10.0 {
-                let len = 20.0 + 30.0 * hash(s + k * 17 + j);
+                let len = 8.0 + 40.0 * hash(s + k * 17 + j);
                 let len = len.min(l - 6.0 - y);
-                let depth = 3.0 + 2.0 * hash(s + k + j * 5);
-                m.cuboid(base + axis * (y + len * 0.5) + rad * (rr + depth * 0.5), rad * (depth * 0.5), rad.cross(axis) * 0.25, axis * (len * 0.5));
-                y += len + 4.0;
+                let depth = 1.5 + 4.5 * hash(s + k + j * 5);
+                m.cuboid(base + axis * (y + len * 0.5) + rad * (rr + depth * 0.5), rad * (depth * 0.5), rad.cross(axis) * thick, axis * (len * 0.5));
+                y += len + 2.0 + 8.0 * hash(s + k * 59 + j);
                 j += 1;
             }
         }
@@ -1133,41 +1290,126 @@ impl Ctx<'_> {
 
     fn balcony(&mut self, th: f64, y: f32) {
         let nave = self.bay.nave;
-        // the canopy on uneven slanted fins (the gallery's floor is drawn from its walk)
         let hw = nave.span(th, 34.0);
         let gw = |s: f32| sim::places::bay::route::balcony_w(s as f64) as f32;
-        let can: Vec<Vec3> = nave.arc(th - hw * 0.8, th + hw * 0.8, 32, |_| 0.3, |_| y as f64 + 23.0).into_iter().map(v).collect();
-        let cw = |s: f32| sim::places::bay::lobe(s as f64, 2.0, 7.0, 0.4, 3.0) as f32;
+        let at = |s: f32, d: f32, up: f32| v(nave.inset(th + (s as f64 * 2.0 - 1.0) * hw, d as f64, (y + up) as f64));
+        let inw = |s: f32| v(nave.inward(th + (s as f64 * 2.0 - 1.0) * hw));
+        // the canopy: ribs cantilevered from the wall, tapering to their tips, plated between them; some bays plated
+        // only half way out, some open (the plates long gone), so it reads as structure, not a lid
+        let (s0, s1) = (0.1f32, 0.9f32);
+        let k = 36usize;
+        let ss: Vec<f32> = (0..=k).map(|i| lerp(s0, s1, i as f32 / k as f32)).collect();
+        let reach = |s: f32| sim::places::bay::lobe(((s - s0) / (s1 - s0)) as f64, 2.5, 10.0, 0.42, 4.0) as f32;
+        let top = 23.0;
         let m = self.t(Surf::Pale);
-        m.sweep(&can, true, false, |s| vec![v2(3.0, 0.0), v2(-cw(s), 0.0), v2(-cw(s) * 0.8, -1.4), v2(3.0, -1.8)]);
+        m.tone = 0.6;
+        for i in 0..k {
+            let (sa, sb) = (ss[i], ss[i + 1]);
+            // the gaps come in runs of a few bays, not singly
+            let h = hash((i as u32 + 1) / 3 * 13 + 901);
+            let out = if h < 0.2 { 0.0 } else if h < 0.4 { 0.5 } else { 1.0 };
+            if out == 0.0 {
+                continue;
+            }
+            let (ra, rb) = (reach(sa) * out, reach(sb) * out);
+            // thinner towards the tip: the plate steps down in two
+            let (ma, mb) = (ra * 0.55, rb * 0.55);
+            m.slab([at(sa, -1.0, top), at(sb, -1.0, top), at(sb, mb, top), at(sa, ma, top)], 0.45);
+            m.slab([at(sa, ma, top - 0.12), at(sb, mb, top - 0.12), at(sb, rb, top - 0.12), at(sa, ra, top - 0.12)], 0.22);
+        }
+        m.tone = 1.0;
+        let m = self.t(Surf::Dark);
+        let mut i = 0usize;
+        let mut q = 0u32;
+        while i <= k {
+            let s = ss[i];
+            let r = reach(s);
+            let side = inw(s).cross(Vec3::Y);
+            m.beam(at(s, -1.0, top - 0.45 - 0.7), at(s, r * 0.5, top - 0.45 - 0.45), side, 0.22, 0.7);
+            m.beam(at(s, r * 0.5, top - 0.45 - 0.3), at(s, r + 0.2, top - 0.45 - 0.12), side, 0.18, 0.3);
+            i += 2 + (hash(q + 930) * 3.0) as usize;
+            q += 1;
+        }
+        // the canopy's struts: uneven, slanted, from the deck up under the ribs
+        let m = self.t(Surf::Pale);
         for (o, lean) in [(-0.7f32, 6.0f32), (-0.33, 4.0), (0.23, 7.0), (0.67, 3.0)] {
             let s = (o + 1.0) * 0.5;
-            let wl = gw(s) - 1.0;
-            let foot = v(nave.inset(th + o as f64 * hw, wl as f64, y as f64));
-            let top = v(nave.inset(th + o as f64 * hw, (wl * 0.25 + lean * 0.3) as f64, y as f64 + 21.0));
-            let d = top - foot;
-            m.spindle(foot, d.normalize(), d.length(), 3, 8, |s| lerp(0.7, 0.45, s));
+            let wl = (gw(s) - 1.0).min(reach(s) + 3.0);
+            let foot = at(s, wl, 0.0);
+            let head = at(s, (wl * 0.25 + lean * 0.3).min(reach(s) * 0.8), top - 0.5);
+            let d = head - foot;
+            m.spindle(foot, d.normalize(), d.length(), 3, 8, |s| lerp(0.7, 0.4, s));
+            m.cuboid(foot + Vec3::Y * 0.25, Vec3::X * 0.9, Vec3::Y * 0.25, Vec3::Z * 0.9);
         }
-        // the control desks along the lip: low boxy consoles, a few still lit
-        let n = 9;
-        for k in 0..n {
-            let s = 0.15 + 0.7 * k as f32 / (n - 1) as f32;
-            let t = th + (s as f64 * 2.0 - 1.0) * hw;
+        // the control desks along the lip: three sizes, in uneven groups, two turned to face each other across a
+        // gap, a few still lit
+        let desks: [(f32, f32, f32); 8] = [
+            (0.13, 1.8, 0.0),
+            (0.19, 0.9, 0.0),
+            (0.33, 1.3, 0.35),
+            (0.385, 1.3, 0.0),
+            (0.43, 0.9, 0.0),
+            (0.6, 1.8, 0.0),
+            (0.72, 1.3, -0.4),
+            (0.775, 0.9, 0.0),
+        ];
+        for (kk, (s, size, turn)) in desks.into_iter().enumerate() {
             let w = gw(s);
-            let c = v(nave.inset(t, (w - 3.2) as f64, y as f64));
-            let inw = v(nave.inward(t));
-            let along = inw.cross(Vec3::Y);
+            let c = at(s, w - 3.2, 0.0);
+            let n_in = inw(s);
+            let (sn, cs) = turn.sin_cos();
+            let along0 = n_in.cross(Vec3::Y);
+            let (along, inw2) = (along0 * cs + n_in * sn, n_in * cs - along0 * sn);
             let m = self.t(Surf::Dark);
-            m.cuboid(c + Vec3::Y * 0.5, along * 1.4, Vec3::Y * 0.5, inw * 0.5);
-            m.cuboid(c + Vec3::Y * 1.05 + inw * 0.15, along * 1.3, Vec3::Y * 0.08, inw * 0.45);
-            if hash(k + 70) < 0.4 {
-                let g = self.t(if k == 4 { Surf::Green } else { Surf::Ember });
-                g.cuboid(c + Vec3::Y * 1.14 + inw * 0.1, along * 0.5, Vec3::Y * 0.02, inw * 0.2);
+            let ht = 0.4 + 0.15 * size;
+            m.cuboid(c + Vec3::Y * ht, along * size, Vec3::Y * ht, inw2 * (0.35 + 0.15 * size));
+            // its sloped top, and a raised screen box on the big ones
+            m.cuboid(c + Vec3::Y * (2.0 * ht + 0.06) + inw2 * 0.12, along * (size - 0.1), Vec3::Y * 0.07, inw2 * (0.3 + 0.12 * size));
+            if size > 1.5 {
+                m.cuboid(c + Vec3::Y * (2.0 * ht + 0.45) - inw2 * 0.25, along * 0.7, Vec3::Y * 0.35, inw2 * 0.1);
+            }
+            let lit = [true, false, true, false, false, true, false, true][kk];
+            if lit {
+                let g = self.t(if kk == 5 { Surf::Green } else { Surf::Ember });
+                g.tone = if kk == 2 { 0.35 } else { 1.0 };
+                g.cuboid(c + Vec3::Y * (2.0 * ht + 0.14) + inw2 * 0.08, along * (size * 0.35), Vec3::Y * 0.02, inw2 * 0.16);
+                g.tone = 1.0;
             }
         }
         // a lamp under the canopy
-        let mid = v(nave.inset(th, 6.0, y as f64 + 21.0));
+        let mid = at(0.5, 6.0, 21.0);
         self.lamps.push((mid, [0.9, 0.9, 1.0], 9000.0, 60.0));
+        // the robots' additions: a cable run along the back wall and down to their lamp, a work lamp on a bracket,
+        // a plate patched over a hole in the deck
+        let m = self.t(Surf::Adapt);
+        let run: Vec<Vec3> = (0..=24).map(|i| at(lerp(0.2, 0.62, i as f32 / 24.0), 0.6, 3.2 - 0.35 * ((i % 4) as f32 * 0.5).sin())).collect();
+        for p in run.windows(2) {
+            m.beam(p[0], p[1], Vec3::Y, 0.09, 0.09);
+        }
+        for p in run.iter().step_by(3) {
+            m.cuboid(*p + inw(0.4) * -0.05, Vec3::X * 0.15, Vec3::Y * 0.2, Vec3::Z * 0.15);
+        }
+        let s_l = 0.62;
+        let foot = at(s_l, 0.6, 3.2);
+        let post_top = at(s_l, 0.6, 5.6);
+        let arm_end = at(s_l, 3.4, 5.4);
+        m.beam(foot, post_top, Vec3::Y.cross(inw(s_l)), 0.14, 0.14);
+        m.beam(post_top, arm_end, Vec3::Y, 0.11, 0.11);
+        m.cuboid(foot, inw(s_l) * 0.2, Vec3::Y * 0.5, inw(s_l).cross(Vec3::Y) * 0.35);
+        let l = self.t(Surf::Lamp);
+        l.cuboid(arm_end - Vec3::Y * 0.2, Vec3::X * 0.28, Vec3::Y * 0.12, Vec3::Z * 0.28);
+        self.lamps.push((arm_end - Vec3::Y * 0.6, [1.0, 0.78, 0.52], 2600.0, 24.0));
+        let m = self.t(Surf::Adapt);
+        m.tone = 0.85;
+        let pc = at(0.47, gw(0.47) * 0.45, 0.02);
+        let (pa, pb) = (inw(0.47).cross(Vec3::Y) * 1.7, inw(0.47) * 1.3);
+        m.cuboid(pc + Vec3::Y * 0.05, pa, Vec3::Y * 0.05, pb);
+        for e in [-1.0f32, 1.0] {
+            for f in [-1.0f32, 1.0] {
+                m.cuboid(pc + Vec3::Y * 0.12 + pa * (e * 0.85) + pb * (f * 0.8), Vec3::X * 0.06, Vec3::Y * 0.03, Vec3::Z * 0.06);
+            }
+        }
+        m.tone = 1.0;
     }
 
     fn terrace(&mut self, pi: usize) {
@@ -1232,6 +1474,11 @@ impl Ctx<'_> {
     }
 
     fn frame(&mut self, state: State, z: f32) {
+        // a quarter of the frames' wall ribs were stripped for their metal long ago: the rhythm along the wall breaks
+        let fz = z.to_bits();
+        if state != State::Broken && hash(fz.wrapping_add(7)) < 0.25 {
+            return;
+        }
         let nave = self.bay.nave;
         let c = v(nave.c);
         let p64 = |p: Vec3| sim::math::V3::new(p.x as f64, p.y as f64, p.z as f64);
@@ -1261,14 +1508,25 @@ impl Ctx<'_> {
             let mid = (w[0] + w[1]) * 0.5;
             let inw = flat(c - mid);
             let inw = if (w[1] - w[0]).normalize().y.abs() > 0.7 { inw } else { -Vec3::Y };
-            m.beam(w[0], w[1], Vec3::Z, 4.0, 1.0);
-            m.beam(w[0] + inw * 7.0, w[1] + inw * 7.0, Vec3::Z, 2.5, 1.0);
-            // the web between the flanges, with lightening holes as blocks
+            // each frame its own section: deeper or shallower, wider or narrower
+            let (fw, fd) = (3.0 + 2.0 * hash(fz.wrapping_add(11)), 5.0 + 4.0 * hash(fz.wrapping_add(13)));
+            m.beam(w[0], w[1], Vec3::Z, fw, 1.0);
+            m.beam(w[0] + inw * fd, w[1] + inw * fd, Vec3::Z, fw * 0.6, 1.0);
+            // the web between the flanges: plated in stretches, open with uneven struts in others, some plates gone
             let l = w[0].distance(w[1]);
-            let k = (l / 6.0).max(1.0) as usize;
-            for j in 0..k {
-                let q = w[0].lerp(w[1], (j as f32 + 0.5) / k as f32) + inw * 3.5;
-                m.beam(q - (w[1] - w[0]) * (0.18 / k as f32), q + (w[1] - w[0]) * (0.18 / k as f32), Vec3::Z, 0.5, 3.2);
+            let hs = |q: u32| hash(fz.wrapping_add(i as u32 * 37 + q));
+            if hs(0) < 0.35 {
+                m.beam(w[0] + inw * (fd * 0.5), w[1] + inw * (fd * 0.5), Vec3::Z, 0.35, fd * 0.45);
+            } else {
+                let mut t = 0.1 * hs(1);
+                let mut j = 0u32;
+                while t < 1.0 {
+                    let q = w[0].lerp(w[1], t) + inw * (fd * 0.5);
+                    let half = (w[1] - w[0]) * (0.6 / l.max(1.0));
+                    m.beam(q - half, q + half, Vec3::Z, 0.5, fd * 0.45);
+                    t += (3.0 + 9.0 * hs(j + 2)) / l.max(1.0);
+                    j += 1;
+                }
             }
         }
         if state == State::Broken {

@@ -56,6 +56,27 @@ pub struct GameCamera;
 
 const PITCH: f32 = 0.74;
 
+/// The great hall's game camera: lower, farther back and wider than the arenas', looking ahead of the fighter down
+/// the nave so the heat shield and the bore's glow ring sit in the top of the frame and the fighter in the bottom.
+pub const HALL_ZOOM: f32 = 40.0;
+const HALL_PITCH: f32 = 0.57;
+const HALL_FOV: f32 = 36.0;
+/// how far ahead of the fighter it looks, as a share of the zoom
+const HALL_AHEAD: f32 = 0.35;
+
+/// Where the high game camera stands and what it looks at, for a focus point, turn and zoom on a map (the viewer's
+/// --shots use it too): returns the eye, the point looked at and the vertical field of view (radians).
+pub fn rig(map: &str, focus: Vec3, turn: f32, d: f32) -> (Vec3, Vec3, f32) {
+    let (pitch, fov, ahead) = if map == "hall" {
+        (HALL_PITCH, HALL_FOV, HALL_AHEAD)
+    } else {
+        (PITCH, 26.0, 0.0)
+    };
+    let back = Vec3::new(turn.sin(), 0.0, turn.cos());
+    let eye = focus + back * pitch.cos() * d + Vec3::Y * pitch.sin() * d;
+    (eye, focus - back * ahead * d, fov.to_radians())
+}
+
 use super::Looks;
 use crate::play::ui::{Story, UiWants};
 use crate::voxels::Look;
@@ -72,7 +93,14 @@ pub fn follow(
     let Some(f) = seen.mine() else { return };
     if *map != seen.map {
         // the great hall turns the camera behind the fighter as it starts, looking down the nave
-        cam.turn = if seen.map == "hall" { crate::hall::bay::views::game_turn() } else { 0.62 };
+        // and stands farther back there
+        let hall = seen.map == "hall";
+        cam.turn = if hall { crate::hall::bay::views::game_turn() } else { 0.62 };
+        if hall {
+            cam.zoom = HALL_ZOOM;
+        } else if map.as_str() == "hall" {
+            cam.zoom = Cam::default().zoom;
+        }
         *map = seen.map.clone();
     }
     let Ok((mut tf, mut proj)) = q.single_mut() else { return };
@@ -123,14 +151,10 @@ pub fn follow(
         );
         tf.look_at(at, Vec3::Y);
     } else {
-        p.fov = 26f32.to_radians();
-        let c = cam.focus;
-        tf.translation = Vec3::new(
-            c.x + cam.turn.sin() * PITCH.cos() * d + dice.r(1.0) * j,
-            c.y + PITCH.sin() * d,
-            c.z + cam.turn.cos() * PITCH.cos() * d + dice.r(1.0) * j,
-        );
-        tf.look_at(c, Vec3::Y);
+        let (eye, at, fov) = rig(&seen.map, cam.focus, cam.turn, d);
+        p.fov = fov;
+        tf.translation = eye + Vec3::new(dice.r(1.0) * j, 0.0, dice.r(1.0) * j);
+        tf.look_at(at, Vec3::Y);
     }
 }
 

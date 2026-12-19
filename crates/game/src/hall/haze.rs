@@ -48,6 +48,8 @@ pub struct Haze {
     pub warm: Vec4,
     /// the core's centre (xyz) and its radius across (w); its radius up is in gain.w
     pub core: Vec4,
+    /// the colour the core is blown towards (w unused)
+    pub glow: Vec4,
 }
 
 /// The shape of the place's haze: where its bright core is, the heights its colour runs between, the way towards the
@@ -61,6 +63,15 @@ pub struct HazeShape {
     pub sun: Vec3,
     /// how thick the haze is (see look::DENSITY)
     pub density: f32,
+    /// the haze's colours low and high (linear), and the colour its core is blown towards
+    pub low: Vec3,
+    pub high: Vec3,
+    pub glow: Vec3,
+}
+
+fn lin(hex: u32) -> Vec3 {
+    let c = super::srgb(hex);
+    Vec3::new(c.red, c.green, c.blue)
 }
 
 impl Default for HazeShape {
@@ -73,6 +84,9 @@ impl Default for HazeShape {
             to: super::look::FOG_TO,
             sun: super::SUN_FROM.normalize(),
             density: super::look::DENSITY,
+            low: lin(super::look::FOG_LOW),
+            high: lin(super::look::FOG_HIGH),
+            glow: Vec3::new(0.93, 0.9, 1.0) * 2.1,
         }
     }
 }
@@ -95,6 +109,7 @@ impl Haze {
             sun: sun.extend(0.3),
             warm: Vec4::new(warm.red, warm.green, warm.blue, look::CORE),
             core: shape.core,
+            glow: shape.glow.extend(0.0),
         }
     }
 }
@@ -138,6 +153,9 @@ fn follow_camera(shape: Option<Res<HazeShape>>, mut q: Query<(&Camera, &GlobalTr
         h.low.w = shape.from;
         h.high.w = shape.to;
         h.sun = shape.sun.extend(h.sun.w);
+        h.low = shape.low.extend(shape.from);
+        h.high = shape.high.extend(shape.to);
+        h.glow = shape.glow.extend(0.0);
         let clip_from_view = cam.clip_from_view();
         h.world_from_clip = gt.to_matrix() * clip_from_view.inverse();
         let p = gt.translation();

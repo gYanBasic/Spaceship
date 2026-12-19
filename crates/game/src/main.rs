@@ -39,6 +39,7 @@ enum Run {
         mute: bool,
         bot: bool,
         shots: Option<NetShots>,
+        off: Vec<String>,
     },
     Look(ViewerArgs),
 }
@@ -50,6 +51,7 @@ fn parse() -> Run {
         tonemap: Tonemapping::AcesFitted,
         only: Vec::new(),
         off: Vec::new(),
+        burst: 0,
     };
     let (mut looking, mut map, mut arm, mut net, mut mute) = (false, None, None, NetMode::Solo, false);
     let (mut bot, mut secs) = (false, 20.0);
@@ -97,6 +99,7 @@ fn parse() -> Run {
             }
             "--shots" => look.shots = value.map(PathBuf::from),
             "--only" => look.only = value.unwrap_or_default().split(',').map(str::to_string).collect(),
+            "--burst" => look.burst = value.as_deref().and_then(|v| v.parse().ok()).unwrap_or(10),
             "--off" => look.off = value.unwrap_or_default().split(',').map(str::to_string).collect(),
             "--tonemap" => {
                 look.tonemap = match value.as_deref() {
@@ -119,8 +122,10 @@ fn parse() -> Run {
     if looking || (look.shots.is_some() && net == NetMode::Solo) {
         Run::Look(look)
     } else {
-        let shots = look.shots.map(|d| NetShots::new(d, secs));
+        let burst = look.burst;
+        let shots = look.shots.map(|d| NetShots { burst, ..NetShots::new(d, secs) });
         Run::Play {
+            off: look.off,
             map,
             arm,
             net,
@@ -146,6 +151,14 @@ fn window(title: &str, free_running: bool) -> WindowPlugin {
             } else {
                 PresentMode::AutoVsync
             },
+            // a test run (--shots) opens behind everything and takes no focus, so it does not interrupt (never
+            // minimised: a minimised window gives 1x1 pictures)
+            focused: !free_running,
+            window_level: if free_running {
+                bevy::window::WindowLevel::AlwaysOnBottom
+            } else {
+                bevy::window::WindowLevel::Normal
+            },
             ..default()
         }),
         ..default()
@@ -161,6 +174,7 @@ fn main() -> AppExit {
             mute,
             bot,
             shots,
+            off,
         } => {
             let mut cfg = play_cfg();
             if let Some(m) = map {
@@ -186,6 +200,8 @@ fn main() -> AppExit {
                 app.insert_resource(s);
             }
             app.insert_resource(script);
+            // lighting features turned off in the places (to measure what each costs), as the viewer's --off
+            app.insert_resource(game::hall::Off(off));
             if mute {
                 app.add_systems(Startup, |mut bank: ResMut<SoundBank>| bank.muted = true);
             }

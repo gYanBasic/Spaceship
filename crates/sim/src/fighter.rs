@@ -408,6 +408,8 @@ impl Sim {
         }; // in the ship: the map's start spots (all face north for now)
         let z0 = at.map_or(8.0, |a| a.1);
         let x0 = match at {
+            // a place has one start: the crew stands side by side along x, not on top of each other
+            Some(a) if self.map.is_none() => a.0 + (i / starts.len()) as f64 * 2.4,
             Some(a) => a.0 + (i / starts.len()) as f64 * 0.8,
             None => (i as f64 - (n as f64 - 1.0) / 2.0) * 2.4, // side by side, facing the giant
         };

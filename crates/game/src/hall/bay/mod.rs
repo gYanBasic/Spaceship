@@ -94,17 +94,20 @@ impl Surf {
             Surf::Ember => return [1.0, 0.62, 1.9, 1.0],
             Surf::Lamp => return [2.5, 1.75, 1.05, 1.0],
             Surf::Green => return [0.45, 2.4, 1.0, 1.0],
-            Surf::Red => return [2.6, 0.3, 0.25, 1.0],
+            // SOLUS's red: a true red, little blue, so neither the bloom nor the haze turns it violet
+            Surf::Red => return [1.9, 0.07, 0.05, 1.0],
             Surf::Wall => 0x3d3c38,
             Surf::Rib => 0x34332f,
             Surf::Pale | Surf::Shelf => 0x85827a,
-            Surf::Dark => 0x2c2c29,
-            Surf::Vessel => 0x25262a,
-            Surf::Scorch => 0x1e1c1a,
-            Surf::Floor => 0x5c5a50,
-            Surf::Deck => 0x77725e,
+            // the big forms: dark satin metal, light enough that the haze and the reflections read on them
+            Surf::Dark => 0x55565a,
+            Surf::Vessel => 0x66676d,
+            Surf::Scorch => 0x4a4644,
+            Surf::Floor => 0x4c4d52,
+            // the decks a robot walks: a cool neutral grey
+            Surf::Deck => 0x5a5c63,
             Surf::Adapt => 0x6b665b,
-            Surf::Metal => 0xa4a2b4,
+            Surf::Metal => 0x6c6c72,
         };
         let c = super::srgb(hex);
         [c.red, c.green, c.blue, 1.0]
@@ -116,13 +119,14 @@ impl Surf {
             Surf::Rib => (0.45, 0.1, 1.2, 0, true),
             Surf::Pale => (0.42, 0.05, 1.3, 0, true),
             Surf::Shelf => (0.42, 0.05, 1.3, 0, false),
-            Surf::Dark => (0.36, 0.1, 1.3, 0, true),
-            Surf::Vessel => (0.3, 0.12, 1.4, 0, true),
-            Surf::Scorch => (0.62, 0.05, 0.8, 0, true),
-            Surf::Floor => (0.5, 0.3, 1.0, 3, true),
-            Surf::Deck => (0.45, 0.3, 1.0, 3, true),
+            Surf::Dark => (0.45, 0.55, 1.2, 0, true),
+            Surf::Vessel => (0.4, 0.6, 1.3, 0, true),
+            Surf::Scorch => (0.5, 0.45, 1.0, 0, true),
+            Surf::Floor => (0.55, 0.35, 1.0, 3, true),
+            Surf::Deck => (0.5, 0.35, 1.0, 3, true),
             Surf::Adapt => (0.6, 0.25, 0.8, 0, true),
-            Surf::Metal => (0.16, 0.95, 1.2, 2, true),
+            // brushed, not mirror: thin polished rails catching the bright haze read as glowing lines across the hall
+            Surf::Metal => (0.42, 0.8, 1.0, 2, true),
             _ => (0.5, 0.0, 0.5, 2, true),
         }
     }
@@ -233,6 +237,14 @@ pub fn spawn(
     let mut tris = 0;
     let mut draws = 0;
     let nave = bay.first(|j| matches!(j, Job::Nave)).unwrap_or(0) as u32;
+    let canopy = bay.first(|j| matches!(j, Job::Balcony { .. })).map_or(u32::MAX, |i| i as u32);
+    // the balcony's deck takes no shadows: under its canopy, indoors, the key light's far shadows made a hard sunlit
+    // patch on it
+    let deck = bay
+        .walks
+        .iter()
+        .position(|w| w.kind == sim::places::bay::WalkKind::Balcony)
+        .map_or(u32::MAX, |i| WALKS + i as u32);
     for ((chunk, s), m) in out {
         if m.is_empty() {
             continue;
@@ -250,8 +262,12 @@ pub fn spawn(
         } else {
             e.insert(MeshMaterial3d(mats[&s].clone()));
             // the room itself casts no shadow: the key light comes in through the bore and reaches the whole nave
-            if chunk == nave {
+            // nor does the balcony's canopy: no hard sunlit patch on a deck indoors
+            if chunk == nave || chunk == canopy {
                 e.insert(NotShadowCaster);
+            }
+            if chunk == deck || chunk == canopy {
+                e.insert(bevy::light::NotShadowReceiver);
             }
         }
     }
@@ -275,16 +291,16 @@ pub fn spawn(
     commands.spawn((
         DirectionalLight {
             color: Color::srgb_u8(0xf4, 0xf0, 0xff),
-            illuminance: 2400.0,
+            illuminance: 1700.0,
             shadow_maps_enabled: off.on("shadows"),
             ..default()
         },
         Transform::from_translation(key).looking_at(Vec3::ZERO, Vec3::Y),
         CascadeShadowConfigBuilder {
-            num_cascades: 4,
+            num_cascades: 3,
             minimum_distance: 0.5,
-            first_cascade_far_bound: 36.0,
-            maximum_distance: 700.0,
+            first_cascade_far_bound: 40.0,
+            maximum_distance: 480.0,
             overlap_proportion: 0.2,
         }
         .build(),
@@ -293,8 +309,8 @@ pub fn spawn(
     // a soft fill from the roof's light, no shadows, so the undersides are not black holes
     commands.spawn((
         DirectionalLight {
-            color: Color::srgb_u8(0xc8, 0xc0, 0xe8),
-            illuminance: 380.0,
+            color: Color::srgb_u8(0xd4, 0xd4, 0xdc),
+            illuminance: 520.0,
             shadow_maps_enabled: false,
             ..default()
         },
@@ -357,4 +373,56 @@ pub fn beams(bay: &Bay) -> ((Vec3, Vec3), Vec<Beam>) {
     );
     let centre = Vec3::new(bay.nave.c.x as f32, (ROOF + BAY) as f32 * 0.5, bay.nave.c.z as f32) + o;
     ((centre, half * 2.0), beams)
+}
+
+#[cfg(test)]
+mod tests {
+    /// Prints where two walks' floors lie in one plane over each other (their plates would fight in the depth buffer).
+    #[test]
+    #[ignore]
+    fn walk_overlaps() {
+        use sim::places::bay::WalkKind;
+        let bay = sim::places::hall::bay();
+        let ws = &bay.walks;
+        for (i, a) in ws.iter().enumerate() {
+            if a.kind == WalkKind::Floor {
+                continue;
+            }
+            for (j, b) in ws.iter().enumerate().skip(i + 1) {
+                if b.kind == WalkKind::Floor {
+                    continue;
+                }
+                let mut n = 0;
+                for k in 0..a.pts.len() {
+                    for f in 0..=8 {
+                        let u = a.lo[k] + (a.hi[k] - a.lo[k]) * f as f64 / 8.0;
+                        let p = a.pts[k] + a.left(k.min(a.pts.len() - 2)) * u;
+                        let probe = sim::math::V3::new(p.x, p.y + 0.5, p.z);
+                        if let (Some(ta), Some(tb)) = (a.top_at(probe), b.top_at(probe))
+                            && (ta - tb).abs() < 0.3
+                        {
+                            n += 1;
+                        }
+                    }
+                }
+                if n > 0 {
+                    println!("walk {i} {:?} and {j} {:?}: {n} points level over each other", a.kind, b.kind);
+                }
+            }
+        }
+    }
+
+    /// Prints the longest triangle edge of each mesh: a thin strip hundreds of metres long is a stray.
+    #[test]
+    #[ignore]
+    fn long_strips() {
+        let bay = sim::places::hall::bay();
+        let (out, _) = super::build(bay);
+        for ((chunk, s), m) in &out {
+            let (l, a, b) = m.longest();
+            if l > 60.0 {
+                println!("{chunk} {s:?} {l:.0} m  {a:.0} -> {b:.0}");
+            }
+        }
+    }
 }

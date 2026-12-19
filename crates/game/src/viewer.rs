@@ -29,6 +29,9 @@ pub struct ViewerArgs {
     pub only: Vec<String>,
     /// features turned off, to measure what each costs: bloom, taa, ssao, ssr, fog, haze, shadows, spotshadows
     pub off: Vec<String>,
+    /// --burst N: after each view settles, N consecutive frames with the camera still and N more drifting slowly
+    /// sideways, saved as {place}-{view}-b{k}.png, to find flicker by diffing them
+    pub burst: u32,
 }
 
 pub struct ViewerPlugin;
@@ -120,14 +123,15 @@ fn spawn_camera(mut commands: Commands, args: Res<ViewerArgs>, env: Res<EnvCube>
             ..default()
         });
     }
-    if on("ssr") {
+    // the great hall has no surface smooth enough for screen-space reflections (as play::view::scene)
+    if on("ssr") && args.place != Place::Hall {
         e.insert(ScreenSpaceReflections {
             min_perceptual_roughness: 0.0..0.05,
             max_perceptual_roughness: 0.12..0.24,
             thickness: 0.6,
-            linear_steps: 24,
+            linear_steps: 16,
             linear_march_exponent: 1.5,
-            bisection_steps: 6,
+            bisection_steps: 4,
             use_secant: true,
             edge_fadeout: 0.0..0.12,
         });
@@ -140,7 +144,7 @@ fn spawn_camera(mut commands: Commands, args: Res<ViewerArgs>, env: Res<EnvCube>
     if on("fog") {
         e.insert(VolumetricFog {
             ambient_intensity: 0.0,
-            step_count: 96,
+            step_count: 48,
             jitter: 2.0,
             ..default()
         });
@@ -273,20 +277,11 @@ fn eye_view(place: Place, feet: Vec3) -> (Transform, f32) {
     )
 }
 
-/// The game's high tilted camera (src/view.js): turned by HALL.view, 27 m out at a pitch of 0.74, fov 26.
-fn game_view(feet: Vec3, turn: f32, d: f32) -> (Transform, f32) {
-    let focus = feet + Vec3::Y * 2.1;
-    let pitch = 0.74f32;
-    let pos = focus
-        + Vec3::new(
-            turn.sin() * pitch.cos() * d,
-            pitch.sin() * d,
-            turn.cos() * pitch.cos() * d,
-        );
-    (
-        Transform::from_translation(pos).looking_at(focus, Vec3::Y),
-        26f32.to_radians(),
-    )
+/// The game's high tilted camera (src/view.js, play::view::cam::rig): 27 m out at a pitch of 0.74, fov 26 in the
+/// arenas; lower, farther and wider in the great hall.
+fn game_view(map: &str, feet: Vec3, turn: f32, d: f32) -> (Transform, f32) {
+    let (eye, at, fov) = crate::play::view::cam::rig(map, feet + Vec3::Y * 2.1, turn, d);
+    (Transform::from_translation(eye).looking_at(at, Vec3::Y), fov)
 }
 
 /// The fixed cameras of --shots: in the great hall the views found from its parts (crate::hall::bay::views) and the
@@ -299,8 +294,8 @@ fn shot_list(place: Place) -> Vec<(&'static str, Transform, f32)> {
             .iter()
             .map(|s| (s.name, Transform::from_translation(s.eye).looking_at(s.to, Vec3::Y), s.fov))
             .collect();
-        for (n, d) in [("game", 27.0), ("zoomed", 95.0)] {
-            let (t, f) = game_view(feet, turn, d);
+        for (n, d) in [("game", crate::play::view::cam::HALL_ZOOM), ("zoomed", 95.0)] {
+            let (t, f) = game_view("hall", feet, turn, d);
             v.push((n, t, f));
         }
         return v;
@@ -308,9 +303,9 @@ fn shot_list(place: Place) -> Vec<(&'static str, Transform, f32)> {
     let view = 0.62f32;
     let mut v = vec![
         ("eye", eye_view(place, feet)),
-        ("game", game_view(feet, view, 27.0)),
-        ("zoomed", game_view(feet, view, 95.0)),
-        ("turned", game_view(feet, view + 1.9, 27.0)),
+        ("game", game_view("", feet, view, 27.0)),
+        ("zoomed", game_view("", feet, view, 95.0)),
+        ("turned", game_view("", feet, view + 1.9, 27.0)),
     ];
     // close: the figure on the floor, from behind and to one side, the room beyond it
     let toward = -Vec3::new(feet.x, 0.0, feet.z).normalize();
@@ -391,6 +386,8 @@ struct ShotState {
     times: Vec<f32>,
     waiting: bool,
     report: Vec<String>,
+    /// frames of the burst taken so far on this view
+    burst: u32,
 }
 
 /// Frames to wait on the first view (pipelines compile, shadows and reflections settle) and on each later one.
@@ -432,7 +429,20 @@ fn take_shots(
     if let Projection::Perspective(p) = proj.as_mut() {
         p.fov = *fov;
     }
+    // the burst: one picture a frame, still and then drifting, after the view's own picture
+    if state.waiting && args.burst > 0 && done.0.load(std::sync::atomic::Ordering::SeqCst) && state.burst < 2 * args.burst {
+        let k = state.burst;
+        if k >= args.burst {
+            let right = ctf.right();
+            ctf.translation += right * (0.03 * (k - args.burst + 1) as f32);
+        }
+        let path = dir.join(format!("{}-{}-b{:02}.png", place_name(args.place), name, k));
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+        state.burst += 1;
+        return;
+    }
     if state.waiting {
+        state.burst = 0;
         if done.0.load(std::sync::atomic::Ordering::SeqCst) {
             done.0.store(false, std::sync::atomic::Ordering::SeqCst);
             state.waiting = false;

@@ -146,6 +146,26 @@ impl M {
         let b = a.cross(Vec3::Y);
         self.cuboid(foot + Vec3::Y * (h * 0.5), a * hx, Vec3::Y * (h * 0.5), b * hz);
     }
+    /// A quad wound to face `out`.
+    pub fn face(&mut self, a: Vec3, b: Vec3, c: Vec3, d: Vec3, out: Vec3) {
+        if ((b - a).cross(c - a) + (c - a).cross(d - a)).dot(out) >= 0.0 {
+            self.quad(a, b, c, d);
+        } else {
+            self.quad(a, d, c, b);
+        }
+    }
+    /// A plate: four top corners (roughly level), `t` thick, every face closed.
+    pub fn slab(&mut self, top: [Vec3; 4], t: f32) {
+        let bot = top.map(|p| p - Vec3::Y * t);
+        let mid = (top[0] + top[1] + top[2] + top[3]) * 0.25;
+        self.face(top[0], top[1], top[2], top[3], Vec3::Y);
+        self.face(bot[0], bot[1], bot[2], bot[3], -Vec3::Y);
+        for k in 0..4 {
+            let j = (k + 1) % 4;
+            let out = flat((top[k] + top[j]) * 0.5 - mid);
+            self.face(top[k], top[j], bot[j], bot[k], out);
+        }
+    }
     /// A square-section beam from a to b, its width along `side` (as far as it is across the beam).
     pub fn beam(&mut self, a: Vec3, b: Vec3, side: Vec3, w: f32, h: f32) {
         let z = (b - a) * 0.5;
@@ -344,4 +364,21 @@ pub fn blob(rx: f32, rz: f32, wobble: &[(f32, f32, f32)], yaw: f32, n: usize) ->
             Vec2::new(x * c - z * s, x * s + z * c)
         })
         .collect()
+}
+
+#[cfg(test)]
+impl M {
+    /// The longest edge of any triangle, and its two ends (for finding stray long strips).
+    pub fn longest(&self) -> (f32, Vec3, Vec3) {
+        let mut best = (0.0, Vec3::ZERO, Vec3::ZERO);
+        for t in self.idx.chunks(3) {
+            for k in 0..3 {
+                let (a, b) = (Vec3::from(self.pos[t[k] as usize]), Vec3::from(self.pos[t[(k + 1) % 3] as usize]));
+                if a.distance(b) > best.0 {
+                    best = (a.distance(b), a, b);
+                }
+            }
+        }
+        best
+    }
 }

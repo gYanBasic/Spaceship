@@ -260,6 +260,10 @@ fn follow_place(
                 sun: bay::key_from(b),
                 // the bay is twice the old hall's size: thinner haze, so its far end still shows in planes
                 density: 0.0015,
+                // neutral grey-white air; the lavender only in the core before the bore
+                low: Vec3::new(0.2, 0.2, 0.215),
+                high: Vec3::new(0.62, 0.62, 0.65),
+                glow: Vec3::new(0.86, 0.8, 1.0) * 2.1,
             }
         }
         _ => haze::HazeShape::default(),

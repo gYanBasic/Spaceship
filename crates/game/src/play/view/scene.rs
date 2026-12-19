@@ -147,7 +147,7 @@ fn build(
         // the hall's exposure is
         commands.insert_resource(GlobalAmbientLight::default());
         commands.insert_resource(Gain(look::LIFT));
-        place_camera(commands, cam, off, env);
+        place_camera(commands, cam, off, env, map != "hall");
         return;
     }
     commands.remove_resource::<Place>();
@@ -329,7 +329,9 @@ pub fn follow_map(
 }
 
 /// The camera in the deep room and the great hall: the hall's lighting, as crate::viewer sets it up.
-fn place_camera(commands: &mut Commands, cam: Entity, off: Option<&Off>, env: Option<&EnvCube>) {
+/// `mirrors`: screen-space reflections; the great hall has no surface smooth enough to take them (its metal is
+/// brushed), and at 4K they cost a fifth of the frame for nothing.
+fn place_camera(commands: &mut Commands, cam: Entity, off: Option<&Off>, env: Option<&EnvCube>, mirrors: bool) {
     let on = |name: &str| off.is_none_or(|o| o.on(name));
     let high = hall::srgb(look::FOG_HIGH);
     let mut e = commands.entity(cam);
@@ -377,14 +379,15 @@ fn place_camera(commands: &mut Commands, cam: Entity, off: Option<&Off>, env: Op
     }
     // the places' surfaces are deferred: their camera needs the deferred prepass, with or without reflections
     e.insert((DepthPrepass, DeferredPrepass));
-    if on("ssr") {
+    e.remove::<ScreenSpaceReflections>();
+    if on("ssr") && mirrors {
         e.insert(ScreenSpaceReflections {
             min_perceptual_roughness: 0.0..0.05,
             max_perceptual_roughness: 0.12..0.24,
             thickness: 0.6,
-            linear_steps: 24,
+            linear_steps: 16,
             linear_march_exponent: 1.5,
-            bisection_steps: 6,
+            bisection_steps: 4,
             use_secant: true,
             edge_fadeout: 0.0..0.12,
         });
@@ -392,7 +395,7 @@ fn place_camera(commands: &mut Commands, cam: Entity, off: Option<&Off>, env: Op
     if on("fog") {
         e.insert(VolumetricFog {
             ambient_intensity: 0.0,
-            step_count: 96,
+            step_count: 48,
             jitter: 2.0,
             ..default()
         });

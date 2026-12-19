@@ -50,15 +50,28 @@ impl Ctx<'_> {
                 continue;
             }
             self.chunk = super::WALKS + wi as u32;
-            let ww = W::of(w);
+            let mut ww = W::of(w);
+            // where walks meet, their ends lie over each other in one plane (a ramp's foot on a terrace, a landing
+            // between ramps, the catwalk onto the balcony): each kind of walk is drawn a few centimetres above the
+            // one it runs onto, so the two floors never fight in the depth buffer
+            let lift = match w.kind {
+                WalkKind::Landing => 0.025,
+                WalkKind::Ramp => 0.05,
+                WalkKind::Catwalk | WalkKind::Scaffold => 0.035,
+                WalkKind::Inside => 0.015,
+                _ => 0.0,
+            };
+            for p in &mut ww.p {
+                p.y += lift;
+            }
             let seed = wi as u32 * 7717 + 13;
             match w.kind {
                 WalkKind::Balcony | WalkKind::Terrace => {
-                    self.plates(&ww, Surf::Deck, 3.2, 6.5, seed);
+                    self.plates(&ww, Surf::Deck, 2.4, 3.4, 0.14, seed);
                     self.shelf_body(&ww, w.kind == WalkKind::Balcony, seed);
                 }
                 WalkKind::Ramp | WalkKind::Landing => {
-                    self.plates(&ww, Surf::Deck, 2.4, 2.6, seed);
+                    self.plates(&ww, Surf::Deck, 2.4, 2.6, 0.0, seed);
                     self.ramp_body(&ww, w, seed);
                 }
                 WalkKind::Catwalk | WalkKind::Scaffold | WalkKind::Inside => {
@@ -71,17 +84,20 @@ impl Ctx<'_> {
     }
 
     /// Plates on a floor: about `along` by `across` metres, seams between them (the base under them shows), a few
-    /// shades, some stepped, flush with the walk's top.
-    fn plates(&mut self, w: &W, s: Surf, along: f32, across: f32, seed: u32) {
+    /// shades, some stepped, flush with the walk's top; a share of them (`grates`) open gratings over the base.
+    fn plates(&mut self, w: &W, s: Surf, along: f32, across: f32, grates: f32, seed: u32) {
+        let mut grid: Vec<[Vec3; 4]> = Vec::new();
         let gap = 0.05;
         let n = w.p.len();
         // the base, a little under the plates: what the seams show
         {
             let m = self.t(Surf::Dark);
+            m.tone = 0.3;
             for i in 0..n - 1 {
                 let d = -Vec3::Y * 0.1;
                 m.quad(w.at(i, w.lo[i]) + d, w.at(i + 1, w.lo[i + 1]) + d, w.at(i + 1, w.hi[i + 1]) + d, w.at(i, w.hi[i]) + d);
             }
+            m.tone = 1.0;
         }
         let m = self.t(s);
         let mut run = 0.0f32;
@@ -114,6 +130,10 @@ impl Ctx<'_> {
                     if a1 <= a0 {
                         continue;
                     }
+                    if h(2) < grates {
+                        grid.push([w.grid(i, a0, b0), w.grid(i, a1, b0), w.grid(i, a1, b1), w.grid(i, a0, b1)]);
+                        continue;
+                    }
                     m.tone = 0.85 + 0.28 * h(0);
                     let lift = if h(1) < 0.06 { Vec3::Y * 0.04 } else { Vec3::ZERO };
                     m.quad(
@@ -127,6 +147,25 @@ impl Ctx<'_> {
             run += seg;
         }
         m.tone = 1.0;
+        // the gratings: a frame flush with the plates, bars across it, the dark base showing between
+        let m = self.t(Surf::Dark);
+        for q in grid {
+            let along = q[1] - q[0];
+            let across = q[3] - q[0];
+            let e = Vec3::Y * -0.03;
+            for (a, b) in [(q[0], q[1]), (q[3], q[2]), (q[0], q[3]), (q[1], q[2])] {
+                m.beam(a + e, b + e, Vec3::Y, 0.06, 0.03);
+            }
+            // bars wide apart and low in contrast against the base: fine bright bars shimmer as the camera moves
+            m.tone = 0.6;
+            let k = (along.length() / 0.4) as usize;
+            for j in 1..k {
+                let t = j as f32 / k as f32;
+                m.beam(q[0] + along * t + e, q[3] + along * t + e, Vec3::Y, 0.03, 0.07);
+            }
+            m.tone = 1.0;
+            let _ = across;
+        }
     }
 
     /// The balcony's and the terraces' bodies: a fascia stepped at the lip, then a keel sloping back into the wall
@@ -152,12 +191,14 @@ impl Ctx<'_> {
                 let (lo, hi) = (w.lo[i], w.hi[i] + back);
                 let dd = d(i);
                 let keel = lerp(lo, hi, taper);
+                // its top sits under the plates' dark base (at -0.1), never level with it: two surfaces in one plane
+                // fight in the depth buffer and sparkle through the seams
                 let sec = [
-                    (hi, -0.1),
-                    (lo + 0.05, -0.1),
+                    (hi, -0.2),
+                    (lo + 0.05, -0.2),
                     // the fascia: a band, a step in, a second band
-                    (lo - 0.25, -0.15),
-                    (lo - 0.25, -0.75),
+                    (lo - 0.04, -0.15),
+                    (lo - 0.04, -0.75),
                     (lo + 0.1, -0.85),
                     (lo + 0.1, -1.4),
                     (lo + 0.5, -1.6),
@@ -194,20 +235,24 @@ impl Ctx<'_> {
                 let along = (w.p[(i + 1).min(n - 1)] - w.p[i - 1]).normalize_or(Vec3::X);
                 let nn = along.cross(b - a).normalize_or(-Vec3::Y);
                 let nn = if nn.y > 0.0 { -nn } else { nn };
-                m.beam(a + nn * 0.35, b + nn * 0.35, along, 0.3, 0.7);
-                m.cuboid(a + nn * 0.5, along * 0.5, Vec3::Y * 0.5, nn.cross(along) * 0.5);
+                // a rib flush on the underside, and a knee brace from it down to the wall, so the shelf is held
+                m.beam(a + nn * 0.2, b + nn * 0.2, along, 0.25, 0.2);
+                let under = a.lerp(b, 0.4) + nn * 0.3;
+                let foot = w.at(i, w.hi[i] - 0.2) - Vec3::Y * (dd + 5.0 + 3.0 * hash(seed + k * 7));
+                m.beam(under, foot, along, 0.22, 0.22);
+                m.cuboid(foot, along * 0.45, Vec3::Y * 0.6, (foot - under).with_y(0.0).normalize_or(Vec3::X) * 0.25);
             }
             let skip = 2 + (hash(seed + k * 3) * 4.0) as usize;
             i += skip;
             k += 1;
         }
         for i in 0..n - 1 {
-            let (a, b) = (w.at(i, w.lo[i] - 0.25), w.at(i + 1, w.lo[i + 1] - 0.25));
+            let (a, b) = (w.at(i, w.lo[i] - 0.04), w.at(i + 1, w.lo[i + 1] - 0.04));
             let out = -w.l[i];
-            studs(m, a - Vec3::Y * 0.45, b - Vec3::Y * 0.45, out, 1.4, 0.3, seed + i as u32 * 29);
-            if hash(seed + i as u32 * 5 + 1) < 0.35 {
-                let c = a.lerp(b, 0.5) - Vec3::Y * 1.15 + out * 0.1;
-                m.cuboid(c, (b - a).normalize_or(Vec3::X) * 0.9, Vec3::Y * 0.22, out * 0.3);
+            studs(m, a - Vec3::Y * 0.45, b - Vec3::Y * 0.45, out, 1.6, 0.18, seed + i as u32 * 29);
+            if hash(seed + i as u32 * 5 + 1) < 0.25 {
+                let c = a.lerp(b, 0.5) - Vec3::Y * 1.15 + out * 0.05;
+                m.cuboid(c, (b - a).normalize_or(Vec3::X) * 0.7, Vec3::Y * 0.18, out * 0.15);
             }
         }
         // the wall behind the shelf at robot height: panel insets, single faces in the wall's own one-sided material,
@@ -238,10 +283,25 @@ impl Ctx<'_> {
             }
             m.tone = 1.0;
         }
-        // a line of light under the lip: the balcony's, and the loading terrace's
+        // a line of light tucked under the lip's step: the balcony's, and the loading terrace's; most of it dead now,
+        // a few lengths still lit, one flickering low
         if balcony || to_floor {
-            let pts: Vec<Vec3> = (0..n).map(|i| w.at(i, w.lo[i] - 0.3) - Vec3::Y * 0.8).collect();
-            self.t(Surf::Glow).glow_line(&pts, 0.12);
+            let pts: Vec<Vec3> = (0..n).map(|i| w.at(i, w.lo[i] + 0.25) - Vec3::Y * 0.9).collect();
+            let mut i = 0;
+            let mut k = 0u32;
+            while i + 1 < n {
+                let len = 2 + (hash(seed + k * 3 + 1) * 5.0) as usize;
+                let j = (i + len).min(n - 1);
+                let h = hash(seed + k * 3 + 2);
+                if h < 0.35 {
+                    let g = self.t(Surf::Glow);
+                    g.tone = if h < 0.1 { 0.3 } else { 1.0 };
+                    g.glow_line(&pts[i..=j], 0.1);
+                    g.tone = 1.0;
+                }
+                i = j;
+                k += 1;
+            }
         }
     }
 
@@ -254,7 +314,7 @@ impl Ctx<'_> {
         m.tone = 0.7;
         let rings: Vec<Vec<Vec3>> = (0..n)
             .map(|i| {
-                [(w.hi[i], -0.1), (w.lo[i], -0.1), (w.lo[i], -0.6), (w.hi[i], -0.6)]
+                [(w.hi[i], -0.2), (w.lo[i], -0.2), (w.lo[i], -0.6), (w.hi[i], -0.6)]
                     .iter()
                     .map(|&(u, vy)| w.at(i, u) + Vec3::Y * vy)
                     .collect()
@@ -308,9 +368,38 @@ impl Ctx<'_> {
             let m = self.t(Surf::Dark);
             m.beam(near - Vec3::Y * 0.9, wall, along, 0.25, 0.25);
             m.cuboid(wall, along * 0.6, Vec3::Y * 0.9, (near - wall).with_y(0.0).normalize_or(Vec3::X) * 0.3);
-            // a guide light on the outer edge
+            // a guide light on the outer edge: most are dead
             let far = if near == el { eh } else { el };
-            self.t(Surf::Glow).cuboid(far + Vec3::Y * 0.06, along * 0.18, Vec3::Y * 0.05, Vec3::Y.cross(along) * 0.06);
+            if hash(seed + i as u32 * 3 + 5) < 0.3 {
+                self.t(Surf::Glow).cuboid(far + Vec3::Y * 0.06, along * 0.18, Vec3::Y * 0.05, Vec3::Y.cross(along) * 0.06);
+            }
+        }
+        // the robots' warm lamps on posts along the outer edge, every 20 to 30 m, so the way down reads from above
+        let total: f32 = w.p.windows(2).map(|q| q[0].distance(q[1])).sum();
+        let mut s = 0.0;
+        let mut next = 6.0 + 8.0 * hash(seed + 41);
+        for i in 0..n - 1 {
+            let seg = w.p[i].distance(w.p[i + 1]);
+            while next < s + seg && next < total - 2.0 {
+                let t = (next - s) / seg.max(1e-3);
+                let along = (w.p[i + 1] - w.p[i]).normalize_or(Vec3::X);
+                let side = Vec3::Y.cross(flat(along)).normalize_or(Vec3::X);
+                // the edge away from the wall
+                let p64 = |p: Vec3| sim::math::V3::new(p.x as f64, p.y as f64, p.z as f64);
+                let (el, eh) = (w.grid(i, t, 0.0), w.grid(i, t, 1.0));
+                let edge = if nave.depth(p64(el)) > nave.depth(p64(eh)) { el } else { eh };
+                let inward = if edge == el { side } else { -side };
+                let foot = edge + inward * 0.25;
+                let top = foot + Vec3::Y * 2.4;
+                let m = self.t(Surf::Adapt);
+                m.beam(foot, top, along, 0.07, 0.07);
+                m.beam(top, top + inward * 0.6, Vec3::Y, 0.05, 0.05);
+                let lamp = top + inward * 0.6 - Vec3::Y * 0.12;
+                self.t(Surf::Lamp).cuboid(lamp, along * 0.16, Vec3::Y * 0.08, side * 0.16);
+                self.lamps.push((lamp - Vec3::Y * 0.3, [1.0, 0.76, 0.5], 1800.0, 18.0));
+                next += 20.0 + 10.0 * hash(seed + next as u32);
+            }
+            s += seg;
         }
     }
 
@@ -395,9 +484,7 @@ impl Ctx<'_> {
                 let i = (j * (n - 1) / k).min(n - 1);
                 let at = p + side * (w.hi[i] - 0.1) + Vec3::Y * (RAIL as f32 + 0.35);
                 self.t(Surf::Lamp).cuboid(at, d * 0.12, Vec3::Y * 0.1, side * 0.12);
-                if j % 2 == 0 {
-                    self.lamps.push((at + Vec3::Y * 0.3, [1.0, 0.8, 0.58], 1400.0, 16.0));
-                }
+                self.lamps.push((at + Vec3::Y * 0.3, [1.0, 0.76, 0.5], 1800.0, 18.0));
             }
         }
     }

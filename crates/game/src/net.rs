@@ -652,6 +652,9 @@ pub struct NetShots {
     /// when play began (real seconds), and how many pictures are taken
     pub from: Option<f64>,
     pub taken: usize,
+    /// --burst N: instead of the four pictures, at each of a few zooms N consecutive frames with the camera still and
+    /// N with it turning slowly, saved as {who}-{map}-z{zoom}-b{k}.png, to find flicker by diffing them
+    pub burst: u32,
 }
 
 impl NetShots {
@@ -662,6 +665,7 @@ impl NetShots {
             count: 4,
             from: None,
             taken: 0,
+            burst: 0,
         }
     }
 }
@@ -688,6 +692,9 @@ fn net_shots(
         shots.from = Some(now);
     }
     let t = now - shots.from.unwrap_or(now);
+    if shots.burst > 0 {
+        return;
+    }
     if shots.taken < shots.count {
         let at = shots.secs * (shots.taken + 1) as f64 / (shots.count + 1) as f64;
         if t < at {
@@ -720,6 +727,64 @@ fn net_shots(
     }
 }
 
+/// The burst (see NetShots::burst): after 3 s of play, for each zoom: 60 frames to settle, then the frames.
+#[allow(clippy::too_many_arguments)]
+fn net_burst(
+    mut commands: Commands,
+    shots: Res<NetShots>,
+    mode: Res<NetMode>,
+    mut cam: ResMut<crate::play::view::cam::Cam>,
+    seen: Res<crate::play::view::Seen>,
+    mut exit: MessageWriter<AppExit>,
+    mut step: Local<(u32, u32, f32)>,
+    mut on: Local<String>,
+) {
+    if shots.from.is_none() {
+        return;
+    }
+    let n = shots.burst;
+    // the map the window shows; a change (the host's map arriving) starts the burst over
+    let map = seen.map.clone();
+    if *on != map {
+        *on = map.clone();
+        *step = (0, 0, 0.0);
+    }
+    let zooms: &[f32] = if map == "hall" { &[40.0, 90.0, 200.0] } else { &[27.0, 46.0] };
+    // step: (zoom index, frame within it, the turn it started at)
+    let (zi, f, _) = *step;
+    // let the place and its reflections settle first; the turn the game gave the camera is the still one
+    let settle = if zi == 0 { 180 } else { 60 };
+    if zi == 0 && f < settle {
+        step.2 = cam.turn;
+    }
+    if zi as usize >= zooms.len() {
+        if f > 30 {
+            exit.write(AppExit::Success);
+        }
+        step.1 += 1;
+        return;
+    }
+    cam.zoom = zooms[zi as usize];
+    let k = f.saturating_sub(settle);
+    if f >= settle {
+        cam.turn = step.2 + if k >= n { 0.0015 * (k - n + 1) as f32 } else { 0.0 };
+    }
+    if f >= settle && k < 2 * n {
+        let who = match &*mode {
+            NetMode::Join { .. } => "join",
+            NetMode::Host { .. } => "host",
+            NetMode::Solo => "solo",
+        };
+        let path = shots.dir.join(format!("{who}-{map}-z{:.0}-b{k:02}.png", zooms[zi as usize]));
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+    }
+    step.1 += 1;
+    if k >= 2 * n {
+        *step = (zi + 1, 0, step.2);
+        cam.turn = step.2;
+    }
+}
+
 // ================================================================ the plugin
 pub struct NetPlugin;
 
@@ -728,7 +793,7 @@ impl Plugin for NetPlugin {
         let mode = app.world().get_resource::<NetMode>().cloned().unwrap_or_default();
         app.insert_resource(mode.clone());
         if app.world().contains_resource::<NetShots>() {
-            app.add_systems(Last, net_shots);
+            app.add_systems(Last, (net_shots, net_burst.run_if(|s: Res<NetShots>| s.burst > 0)));
         }
         match mode {
             NetMode::Solo => {}

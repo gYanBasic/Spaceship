@@ -276,6 +276,11 @@ pub fn shots(bay: &Bay) -> Vec<Shot> {
     let wide_to = vc.lerp(mouth, 0.3) + Vec3::Y * 30.0;
     let mut wide = (f32::MIN, pivot + back * (far * 0.8));
     let ay = v(nave.ay);
+    // the decay the wide view should show: the toppled stack's middle
+    let topple: Option<Vec3> = bay.g.parts.iter().find_map(|p| match p.job {
+        Job::Stack { c, h, .. } if p.state == State::Toppled => Some(v(c) + Vec3::Y * (h as f32 * 0.25)),
+        _ => None,
+    });
     for k in 0..=8 {
         for j in 0..=10 {
             for y in [40.0f32, 90.0, 140.0, 190.0, 240.0] {
@@ -287,13 +292,21 @@ pub fn shots(bay: &Bay) -> Vec<Shot> {
                 }
                 let near = if uncluttered(eye, wide_to, 68.0, 70.0) { 0.0 } else { 1.5 };
                 let sn = seen(eye);
-                let cr = crowd(eye, wide_to, 68.0, 70.0);
+                let cr = crowd(eye, wide_to, 68.0, 90.0);
                 let (fv, ev, ok) = framing(eye, wide_to, 68.0, &outline);
                 if !ok || ev > 0.88 {
                     continue;
                 }
                 let (_, em, okm) = framing(eye, wide_to, 68.0, &[mouth]);
+                let fallen = topple.is_some_and(|t| {
+                    let (_, et, okt) = framing(eye, wide_to, 68.0, &[t]);
+                    okt && et < 0.85 && !blockers.iter().any(|&b| seg_hits(eye, t, b))
+                });
+                // the shield big enough to read as the hall's subject, not a disc in the distance
+                let big = 12.0 * rs / eye.distance(shield).max(1.0);
                 let score = -(fv - 0.33).abs() * 8.0 + if okm && em < 0.9 { 2.0 } else { 0.0 }
+                    + if fallen { 2.0 } else { 0.0 }
+                    + big
                     + count_layers(eye, wide_to, 68.0) as f32 * 0.5
                     - (y - 90.0).abs() / 120.0
                     + sn * 8.0
@@ -399,7 +412,7 @@ pub fn shots(bay: &Bay) -> Vec<Shot> {
 /// The game camera's turn in the great hall: behind the fighter as it starts (facing down the nave), a little off.
 pub fn game_turn() -> f32 {
     let s = sim::places::hall::start();
-    s.yaw as f32 + std::f32::consts::PI + 0.35
+    s.yaw as f32 + std::f32::consts::PI + 0.15
 }
 
 /// A tiny search: whether any offset in a square grid over the range hits.

@@ -18,6 +18,8 @@ struct Haze {
     warm: vec4<f32>,
     // the core's centre, and its radius across (its radius up is gain.w)
     core: vec4<f32>,
+    // the colour the core is blown towards
+    glow: vec4<f32>,
 }
 
 // the bright core of the haze, as in #49, blown white round the place's heart (the deep room's middle, the air before
@@ -37,7 +39,7 @@ fn core(cam: vec3<f32>, d: vec3<f32>) -> f32 {
 
 // the haze's colour, brightened towards white in the core
 fn lift(c: vec3<f32>, k: f32) -> vec3<f32> {
-    return mix(c, vec3(0.93, 0.9, 1.0) * 2.1, k);
+    return mix(c, haze.glow.rgb, k);
 }
 
 // the haze's colour seen along dir at height y: the height gradient, warmed towards the sun
