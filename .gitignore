@@ -5,3 +5,7 @@ index.html
 .claude/
 ref/
 /target
+
+concepts/out/
+concepts/ref/
+concepts/board*.html

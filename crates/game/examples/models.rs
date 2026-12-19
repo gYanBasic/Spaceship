@@ -35,6 +35,13 @@ fn main() {
         primary_window: Some(Window {
             title: "VoxelClash: models".into(),
             resolution: (1600, 900).into(),
+            // saving pictures: stay out of the way, unfocused and behind other windows
+            focused: shots.is_none(),
+            window_level: if shots.is_some() {
+                bevy::window::WindowLevel::AlwaysOnBottom
+            } else {
+                bevy::window::WindowLevel::Normal
+            },
             ..default()
         }),
         ..default()
@@ -447,6 +454,9 @@ fn shot_list() -> Vec<(&'static str, Vec3, Vec3, f32)> {
             -0.9,
         ),
         ("robots-cut", Vec3::new(1.8, 1.9, 2.6), Vec3::new(1.8, 1.45, 0.0), 0.15),
+        // the mature fighter alone, seen from the giant's side so nothing stands behind it (references for concept art)
+        ("hero", Vec3::new(-0.7, 1.5, -4.2), Vec3::new(-0.9, 1.05, 0.0), 3.55),
+        ("hero-side", Vec3::new(-1.7, 1.5, -4.1), Vec3::new(-0.9, 1.05, 0.0), 4.2),
     ]
 }
 
