@@ -37,18 +37,25 @@ pub const ROPE_R: f64 = 0.012;
 pub const CUT: f64 = 24.0;
 pub const SCRATCH: f64 = 5.0;
 /// The least share of its reach a strike pays out: nearer than this the tip passes beyond what is aimed at.
-pub const STRIKE_LEAST: f64 = 0.6;
+pub const STRIKE_LEAST: f64 = 0.45;
 /// Seconds a caught thing is held at least: a tap of the grab snaps it towards the player this long.
 pub const TUG: f64 = 0.2;
 /// The pull on what is held: a spring towards where the player aims (1/s^2), its damping (1/s), and the most it
-/// pulls (m/s^2, an acceleration: whoever moves the body decides what its weight makes of it).
+/// asks for (m/s^2); the reel's pull (Kit::pull) against the body's weight may give it far less.
 pub const PULL_K: f64 = 55.0;
 pub const PULL_C: f64 = 14.0;
 pub const PULL_MAX: f64 = 60.0;
 /// How far from the aim point a body can be and still be what a grab is aimed at (m).
 pub const GRAB_NEAR: f64 = 0.7;
 /// How much more line the reel holds than a strike pays out, for a grab's coil.
-const SPARE: f64 = 1.7;
+pub const SPARE: f64 = 1.7;
+/// How long a strike winds up, and a grab (s), and how long the lash itself takes at the normal reach (s): a load
+/// you can see, then a throw faster than it.
+pub const WIND: f64 = 0.2;
+pub const WIND_GRAB: f64 = 0.08;
+pub const LASH: f64 = 0.28;
+/// How much line is out at the top of the wind-up, as a share of the lash's reach.
+const WIND_OUT: f64 = 0.3;
 /// How far the line bends round from wrist to tip when the tip strikes (rad): a whip is still arched when it
 /// cracks, the tip coming over and down at the front of the loop, never stretched out straight.
 const ARCH: f64 = 1.9;
@@ -69,6 +76,9 @@ pub struct Kit {
     pub thin: f64,
     /// the tip head's weight, as a multiple of a point of line: more carries more momentum, lashes slower
     pub tip: f64,
+    /// the reel motor: the most it pulls on what the line holds (N). Against a robot's weight this decides what a
+    /// grab can do: throw a small one, only drag at a big one's limb and slow it; a stronger motor is an upgrade.
+    pub pull: f64,
 }
 impl Default for Kit {
     fn default() -> Kit {
@@ -77,6 +87,7 @@ impl Default for Kit {
             speed: 1.0,
             thin: 1.0,
             tip: 5.0,
+            pull: 3000.0,
         }
     }
 }
@@ -92,6 +103,9 @@ pub struct Body {
     pub enemy: bool,
     /// a thin pipe or cable: pulled free of a grab, the line cuts it
     pub thin: bool,
+    /// what the line must move to move it (kg): a robot's whole weight for any of its parts; infinite for what is
+    /// fixed (columns, walls, machines)
+    pub mass: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,14 +133,20 @@ pub struct Hit {
     pub at: V3,
     /// out of the body at that point
     pub n: V3,
-    /// how much: the speed of a cut or scratch (m/s), seconds of sawing, points coiled, the pull (m/s^2)
+    /// how much: the speed of a cut or scratch (m/s), seconds of sawing, points coiled, the pull (m/s^2): what the
+    /// body's weight lets the reel do to it
     pub amount: f64,
+    /// a pull: how hard the line pulls (N), however little that moves it; against a big robot's weight this is the
+    /// strain on the limb held, that slows it and staggers it
+    pub force: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     /// in the wrist unit
     Reeled,
+    /// winding up: a little line paid out and swung back up over the shoulder, the arm cocked, before the lash
+    Wind,
     /// flying out to the aim
     Lash,
     /// out after a lash, settling, or holding (and dragging) what it grabbed
@@ -194,6 +214,8 @@ pub struct Whip {
     pub tip_speed: f64,
     /// where the held points were last step, to damp the pull
     held: Vec<(u32, V3)>,
+    /// the height of the deck under the wrist, set by whoever holds it each step: the line lies on it
+    pub floor: f64,
 }
 
 fn frame(d: V3) -> (V3, V3) {
@@ -267,6 +289,7 @@ impl Whip {
             hits: Vec::new(),
             tip_speed: 0.0,
             held: Vec::new(),
+            floor: 0.0,
         }
     }
     /// The line is out far enough to be seen.
@@ -280,9 +303,35 @@ impl Whip {
     pub fn grabbing(&self) -> bool {
         self.grabbing
     }
+    /// How long the wind-up before a lash takes (s): a strike loads up; a grab is quicker.
+    pub fn wind_time(&self) -> f64 {
+        (if self.grabbing { WIND_GRAB } else { WIND }) / self.kit.speed
+    }
+    /// How far the swing has got, for the arm that throws it: the wind-up (0 to 1 as it loads) and the throw (0 as it
+    /// sets off, 1 once the line is out; it falls back to 0 as the line reels in). A held grab is 1.
+    pub fn swing(&self) -> (f64, f64) {
+        match self.phase {
+            Phase::Reeled => (0.0, 0.0),
+            Phase::Wind => (clamp(self.t / self.wind_time(), 0.0, 1.0), 0.0),
+            Phase::Lash => {
+                let lt = self.lash_time() * (0.6 + 0.4 * self.out);
+                (0.0, clamp(self.t / lt, 0.0, 1.0))
+            }
+            Phase::Out => (0.0, 1.0),
+            Phase::Reel => (0.0, clamp(self.ext / self.out.max(0.3), 0.0, 1.0)),
+        }
+    }
+    /// The nearest point the line holds, while it holds something.
+    pub fn held_at(&self) -> Option<V3> {
+        self.pin.iter().zip(&self.p).find(|(p, _)| p.is_some()).map(|(_, &q)| q)
+    }
+    /// Where the line is going (the point aimed at), while it winds up, flies or is out.
+    pub fn aimed(&self) -> V3 {
+        self.at
+    }
     /// How long one lash takes (s).
     pub fn lash_time(&self) -> f64 {
-        0.34 / self.kit.speed * (1.0 + 0.04 * (self.kit.tip - 5.0)) * (self.kit.reach / 4.6).sqrt()
+        LASH / self.kit.speed * (1.0 + 0.04 * (self.kit.tip - 5.0)) * (self.kit.reach / 4.6).sqrt()
     }
     /// The ids of what the line holds.
     pub fn caught(&self) -> Vec<u32> {
@@ -334,11 +383,31 @@ impl Whip {
         out
     }
 
+    /// The wind-up: the little line out swings up from hanging by the wrist to the lash's start, up and back over
+    /// the shoulder, the outer line trailing, so the lash rolls out of it.
+    fn wind_pose(&self, wrist: V3, u: f64) -> Vec<V3> {
+        let s = self.piece() * self.ext;
+        let g = ease(clamp(u, 0.0, 1.0));
+        let mut out = Vec::with_capacity(N + 1);
+        let mut q = wrist;
+        out.push(q);
+        for i in 1..=N {
+            let f = i as f64 / N as f64;
+            // hanging down and a little forward at first; up and back at the top, the outer line trailing lower
+            let pitch = lerp(-1.2, 2.05 + 0.5 * f, ease(clamp(g * 1.15 - 0.15 * f, 0.0, 1.0)));
+            let yaw = self.aim + self.side * 0.3;
+            let d = yaw_dir(yaw).scale(pitch.cos()) + V3::new(0.0, pitch.sin(), 0.0);
+            q = q + d.scale(s);
+            out.push(q);
+        }
+        out
+    }
+
     fn start_lash(&mut self, wrist: V3, at: V3, grab: bool, bodies: &[Body]) {
         self.at = at;
         self.home = None;
         self.side = -self.side;
-        self.phase = Phase::Lash;
+        self.phase = Phase::Wind;
         self.t = 0.0;
         self.struck.clear();
         for i in 0..=N {
@@ -369,7 +438,7 @@ impl Whip {
         if d.length_sq() > 1e-6 {
             self.aim = d.x.atan2(d.z);
         }
-        self.aim_y = clamp(self.at.y, 0.2, 2.4);
+        self.aim_y = clamp(self.at.y, self.floor + 0.2, self.floor + 2.4);
         let far = (self.at - wrist).length();
         self.out = if self.grabbing {
             clamp((far + 0.35) / self.kit.reach, 0.3, 1.0)
@@ -387,7 +456,7 @@ impl Whip {
             let at = self.pinned_point(id).unwrap_or(b.a);
             let (_, c) = on_axis(b, at);
             let kind = if pulled && b.thin { HitKind::Sever } else { HitKind::Free };
-            self.hits.push(Hit { kind, on: id, at, n: (at - c).normalize(), amount: n as f64 });
+            self.hits.push(Hit { kind, on: id, at, n: (at - c).normalize(), amount: n as f64, force: 0.0 });
         }
         for i in 0..=N {
             self.pin[i] = None;
@@ -418,9 +487,20 @@ impl Whip {
                     self.start_lash(wrist, at, grab, bodies);
                 }
             }
+            Phase::Wind => {
+                self.home_on(wrist, bodies);
+                let wt = self.wind_time();
+                self.ext = self.ext.max(self.out * WIND_OUT * ease(self.t / wt));
+                if self.t >= wt {
+                    self.phase = Phase::Lash;
+                    self.t = 0.0;
+                }
+            }
             Phase::Lash => {
                 self.home_on(wrist, bodies);
-                self.ext = self.ext.max(self.out * ease(self.t / (0.45 * lt)));
+                // paid out as it flies, never more than reaches the aim from where the hand is now: the hand comes
+                // forward out of the wind-up, so what reached from behind the shoulder is too much
+                self.ext = self.ext.max(self.out * ease(self.t / (0.45 * lt))).min(self.out.max(self.ext.min(WIND_OUT)));
                 if self.t >= lt {
                     self.phase = Phase::Out;
                     self.t = 0.0;
@@ -459,12 +539,14 @@ impl Whip {
                             let mut goal = wrist + d.normalize().scale(r);
                             goal.y = at.y;
                             let v = self.held.iter().find(|h| h.0 == id).map(|h| (at - h.1) / DT).unwrap_or(V3::ZERO);
-                            let mut acc = (goal - at).scale(PULL_K) - v.scale(PULL_C);
-                            if acc.length() > PULL_MAX {
-                                acc = acc.normalize().scale(PULL_MAX);
-                            }
-                            if acc.length() > 1e-6 {
-                                self.hits.push(Hit { kind: HitKind::Pull, on: id, at, n: acc.normalize(), amount: acc.length() });
+                            // what it asks for, then what the motor can do against the weight
+                            let asked = (goal - at).scale(PULL_K) - v.scale(PULL_C);
+                            let want = asked.length();
+                            if want > 1e-6 {
+                                let most = if b.mass.is_finite() && b.mass > 0.0 { (self.kit.pull / b.mass).min(PULL_MAX) } else { 0.0 };
+                                let force = if b.mass.is_finite() { (want * b.mass).min(self.kit.pull) } else { self.kit.pull };
+                                let n = asked.scale(1.0 / want);
+                                self.hits.push(Hit { kind: HitKind::Pull, on: id, at, n, amount: want.min(most), force });
                             }
                             if b.enemy {
                                 let at = self.pinned_point(id).unwrap_or(b.a);
@@ -475,6 +557,7 @@ impl Whip {
                                     at,
                                     n: (at - c).normalize(),
                                     amount: DT * self.kit.thin * (n as f64 / 4.0).min(1.5),
+                                    force: 0.0,
                                 });
                             }
                         }
@@ -505,6 +588,7 @@ impl Whip {
             return;
         }
         let pose = match self.phase {
+            Phase::Wind => Some(self.wind_pose(wrist, self.t / self.wind_time())),
             Phase::Lash => Some(self.lash_pose(wrist, self.t / lt)),
             Phase::Out if !caught => Some(self.lash_pose(wrist, 1.0)),
             _ => None,
@@ -525,7 +609,7 @@ impl Whip {
                 let v = (self.p[i] - self.pp[i]).scale(0.995);
                 self.pp[i] = self.p[i];
                 self.p[i] = self.p[i] + v;
-                self.p[i].y -= G * h * h * if self.phase == Phase::Lash { 0.2 } else { 1.0 };
+                self.p[i].y -= G * h * h * if matches!(self.phase, Phase::Lash | Phase::Wind) { 0.2 } else { 1.0 };
             }
             // driven towards the pose, the inner line hardest; nothing beyond a pin is driven
             if let Some(pose) = &pose {
@@ -586,8 +670,8 @@ impl Whip {
             }
             self.collide(bodies, h, &before);
             for i in 1..=N {
-                if self.p[i].y < ROPE_R {
-                    self.p[i].y = ROPE_R;
+                if self.p[i].y < self.floor + ROPE_R {
+                    self.p[i].y = self.floor + ROPE_R;
                     let v = self.p[i] - self.pp[i];
                     self.pp[i] = self.p[i] - V3::new(v.x * 0.7, v.y.min(0.0) * -0.2, v.z * 0.7);
                 }
@@ -652,14 +736,27 @@ impl Whip {
         let free = (from + 1 - k) as f64;
         let need = self.p[from + 1 - k].distance_to(wrist) * 1.02 / free / self.piece();
         self.ext = clamp(self.ext.max(need), 0.0, SPARE);
-        self.hits.push(Hit { kind: HitKind::Grab, on: b.id, at: tip, n: o.normalize(), amount: k as f64 });
+        self.hits.push(Hit { kind: HitKind::Grab, on: b.id, at: tip, n: o.normalize(), amount: k as f64, force: 0.0 });
     }
 
     /// Every point and piece of line against every body: hits, and sliding round.
     fn collide(&mut self, bodies: &[Body], h: f64, before: &[V3]) {
         let lashing = matches!(self.phase, Phase::Lash | Phase::Out);
+        // the box round the line, now and before: what is wholly outside it cannot be touched
+        let (mut lo, mut hi) = (self.p[0], self.p[0]);
+        for q in self.p.iter().chain(before.iter()).chain(self.pp.iter()) {
+            lo = V3::new(lo.x.min(q.x), lo.y.min(q.y), lo.z.min(q.z));
+            hi = V3::new(hi.x.max(q.x), hi.y.max(q.y), hi.z.max(q.z));
+        }
         for b in bodies {
             let rr = b.r + ROPE_R;
+            let (blo, bhi) = (
+                V3::new(b.a.x.min(b.b.x), b.a.y.min(b.b.y), b.a.z.min(b.b.z)),
+                V3::new(b.a.x.max(b.b.x), b.a.y.max(b.b.y), b.a.z.max(b.b.z)),
+            );
+            if blo.x - rr > hi.x || bhi.x + rr < lo.x || blo.y - rr > hi.y || bhi.y + rr < lo.y || blo.z - rr > hi.z || bhi.z + rr < lo.z {
+                continue;
+            }
             // what a grab is aimed at is left to the head and its coil
             let aimed = self.grabbing && self.target.contains(&b.id);
             for i in 1..=N {
@@ -700,7 +797,7 @@ impl Whip {
                         && !self.struck.contains(&(b.id, HitKind::Cut))
                     {
                         self.struck.push((b.id, kind));
-                        self.hits.push(Hit { kind, on: b.id, at, n, amount: speed });
+                        self.hits.push(Hit { kind, on: b.id, at, n, amount: speed, force: 0.0 });
                     }
                 }
                 let snags = self.snag && lashing && (3..=N - 3).contains(&i);
@@ -782,7 +879,7 @@ mod tests {
         all
     }
     fn post(id: u32, x: f64, z: f64, r: f64, enemy: bool) -> Body {
-        Body { id, a: V3::new(x, 0.0, z), b: V3::new(x, 2.2, z), r, enemy, thin: false }
+        Body { id, a: V3::new(x, 0.0, z), b: V3::new(x, 2.2, z), r, enemy, thin: false, mass: f64::INFINITY }
     }
 
     #[test]
@@ -896,9 +993,9 @@ mod tests {
             let wrist = V3::new(wx, 1.25, 0.0);
             let y = |h: f64| V3::new(x, h, z);
             let parts = [
-                Body { id: 1, a: y(0.55), b: y(1.45), r: 0.2, enemy: true, thin: false },
-                Body { id: 2, a: y(1.5) + V3::new(-0.3, 0.0, 0.0), b: y(0.85) + V3::new(-0.42, 0.0, -0.1), r: 0.065, enemy: true, thin: false },
-                Body { id: 3, a: y(1.5) + V3::new(0.3, 0.0, 0.0), b: y(0.85) + V3::new(0.42, 0.0, -0.1), r: 0.065, enemy: true, thin: false },
+                Body { id: 1, a: y(0.55), b: y(1.45), r: 0.2, enemy: true, thin: false, mass: 80.0 },
+                Body { id: 2, a: y(1.5) + V3::new(-0.3, 0.0, 0.0), b: y(0.85) + V3::new(-0.42, 0.0, -0.1), r: 0.065, enemy: true, thin: false, mass: 80.0 },
+                Body { id: 3, a: y(1.5) + V3::new(0.3, 0.0, 0.0), b: y(0.85) + V3::new(0.42, 0.0, -0.1), r: 0.065, enemy: true, thin: false, mass: 80.0 },
             ];
             let mut w = Whip::new(Kit::default(), wrist);
             let mut grabbed = None;
@@ -916,7 +1013,7 @@ mod tests {
 
     #[test]
     fn letting_go_lets_go_at_once_and_cuts_a_cable() {
-        let cable = [Body { id: 9, a: V3::new(0.5, 0.0, 3.0), b: V3::new(0.5, 3.0, 3.0), r: 0.02, enemy: false, thin: true }];
+        let cable = [Body { id: 9, a: V3::new(0.5, 0.0, 3.0), b: V3::new(0.5, 3.0, 3.0), r: 0.02, enemy: false, thin: true, mass: f64::INFINITY }];
         let mut w = Whip::new(Kit::default(), WRIST);
         let mut held_from = None;
         let mut cut = None;
@@ -939,28 +1036,53 @@ mod tests {
 
     /// A robot's torso the test moves itself, as the game would: the pull, damped by the line, and the deck under it.
     fn drag(aims: impl Fn(usize) -> (V3, bool), steps: usize) -> (Vec<V3>, Vec<V3>) {
+        let (path, vels, _) = drag_as(Kit::default(), 80.0, aims, steps);
+        (path, vels)
+    }
+    /// The same with a reel and a weight of its own; also the hardest the line pulled (N).
+    fn drag_as(kit: Kit, mass: f64, aims: impl Fn(usize) -> (V3, bool), steps: usize) -> (Vec<V3>, Vec<V3>, f64) {
         let mut at = V3::new(0.0, 0.0, 3.5);
         let mut vel = V3::ZERO;
-        let mut w = Whip::new(Kit::default(), WRIST);
-        let (mut path, mut vels) = (Vec::new(), Vec::new());
+        let mut w = Whip::new(kit, WRIST);
+        let (mut path, mut vels, mut most) = (Vec::new(), Vec::new(), 0.0f64);
         for k in 0..steps {
-            let body = [Body { id: 1, a: at + V3::new(0.0, 0.55, 0.0), b: at + V3::new(0.0, 1.45, 0.0), r: 0.2, enemy: true, thin: false }];
+            let body = [Body { id: 1, a: at + V3::new(0.0, 0.55, 0.0), b: at + V3::new(0.0, 1.45, 0.0), r: 0.2, enemy: true, thin: false, mass }];
             let (aim, hold) = aims(k);
             w.step(WRIST, Ask { grab: (k == 0).then_some(V3::new(0.0, 1.0, 3.5)), hold, aim: Some(aim), ..Ask::default() }, &body);
             let mut acc = V3::ZERO;
             for h in w.hits.iter().filter(|h| h.kind == HitKind::Pull) {
                 acc = acc + h.n.scale(h.amount);
+                most = most.max(h.force);
             }
+            // its feet hold it: the pull has to beat the friction of its weight on the deck (half g) to move it
             acc.y = 0.0;
-            vel = vel + acc.scale(DT);
-            if acc.length() < 1e-9 {
-                vel = vel.scale(1.0 - 1.5 * DT);
+            let grip = 0.5 * G;
+            let push = acc.length();
+            if push > grip {
+                vel = vel + acc.scale((push - grip) / push * DT);
+            } else {
+                let slow = vel.length();
+                vel = if slow > grip * DT { vel.scale(1.0 - grip * DT / slow) } else { V3::ZERO };
             }
             at = at + vel.scale(DT);
             path.push(at);
             vels.push(vel);
         }
-        (path, vels)
+        (path, vels, most)
+    }
+
+    #[test]
+    fn a_big_robot_barely_moves_but_feels_the_whole_pull_and_a_stronger_reel_moves_it() {
+        let side = V3::new(3.0, 1.0, 1.5);
+        let start = V3::new(0.0, 0.0, 3.5);
+        let (path, _, most) = drag_as(Kit::default(), 1500.0, |_| (side, true), 200);
+        let moved = path[199].distance_to(start);
+        assert!(moved < 1.0, "a 1500 kg robot was dragged {moved} m");
+        assert!(most > 2900.0, "the line pulled only {most} N on it");
+        let strong = Kit { pull: 30000.0, ..Kit::default() };
+        let (path, _, _) = drag_as(strong, 1500.0, |_| (side, true), 200);
+        let moved_strong = path[199].distance_to(start);
+        assert!(moved_strong > moved + 1.0, "a stronger reel moved it {moved_strong} m, the standard {moved} m");
     }
 
     #[test]
@@ -984,7 +1106,7 @@ mod tests {
 
     #[test]
     fn a_thin_cable_does_not_let_the_line_through() {
-        let cable = [Body { id: 9, a: V3::new(-3.0, 1.15, 2.0), b: V3::new(3.0, 1.15, 2.0), r: 0.015, enemy: false, thin: true }];
+        let cable = [Body { id: 9, a: V3::new(-3.0, 1.15, 2.0), b: V3::new(3.0, 1.15, 2.0), r: 0.015, enemy: false, thin: true, mass: f64::INFINITY }];
         let mut w = Whip::new(Kit::default(), WRIST);
         let (mut flips, mut side, mut crossings) = (0, 0.0f64, 0);
         for k in 0..60 {

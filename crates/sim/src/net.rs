@@ -326,6 +326,21 @@ pub fn encode_state(sim: &mut Sim, me: usize, seen: &mut Seen, events: &[Event])
         .collect();
     // each fighter's rack (charges ready, the one being printed as a fraction) and whether there is air where they
     // stand, for the page's panel
+    // each whip that is out: its crew member, then every other point of its line from the hand to the tip
+    let whips = (0..sim.crew.len())
+        .filter_map(|c| {
+            let w = sim.whips.shown(c)?;
+            let mut a = vec![n(c as f64)];
+            for (i, p) in w.p.iter().enumerate() {
+                if i % 2 == 0 || i == w.p.len() - 1 {
+                    a.extend([n(p.x), n(p.y), n(p.z)]);
+                }
+            }
+            Some(Js::A(a))
+        })
+        .collect();
+    // each fighter's pinch bank, 0 (spent) to 1 (charged)
+    let bank = (0..sim.crew.len()).map(|c| n(sim.pinch.bank(c))).collect();
     let rack = (0..sim.crew.len())
         .map(|c| Js::A(vec![n(sim.charges.held(c)), Js::B(sim.air_at(sim.crew[c].f.pos))]))
         .collect();
@@ -405,6 +420,8 @@ pub fn encode_state(sim: &mut Sim, me: usize, seen: &mut Seen, events: &[Event])
         ("bolts", Js::A(bolts)),
         ("charges", Js::A(charges)),
         ("rack", Js::A(rack)),
+        ("bank", Js::A(bank)),
+        ("whips", Js::A(whips)),
         ("meta", Js::A(meta)),
         ("ev", Js::A(events.iter().map(event_js).collect())),
     ]);
@@ -535,6 +552,8 @@ pub struct Intent {
     pub rmb: bool,
     pub lmb: bool,
     pub held: bool,
+    /// Q held (the whip keeps hold)
+    pub q: bool,
 }
 
 /// What a player sends the host, as JSON text tagged by `t` (the JS messages): what is held down this moment, a key or
@@ -582,6 +601,7 @@ pub fn read_intent(o: &Intent, by_id: &HashMap<u32, PartId>) -> Held {
         rmb: o.rmb,
         lmb: o.lmb,
         held: o.held,
+        q: o.q,
     }
 }
 
@@ -595,7 +615,7 @@ pub fn command(sim: &mut Sim, drivers: &mut [Driver], i: usize, k: &str, v: &Val
     // do something as one player's fighter, then hand the names back
     let back = sim.me;
     match k {
-        "equip" if ["sword", "mallet", "gun", "mines"].contains(&text.as_str()) => {
+        "equip" if ["sword", "mallet", "gun", "mines", "whip"].contains(&text.as_str()) => {
             sim.bind(i);
             sim.equip(&text);
             sim.bind(back);
@@ -842,6 +862,10 @@ pub struct Mirror {
     pub charges: Vec<MCharge>,
     /// each fighter's rack: charges ready (fractional while one is printed), and air where they stand
     pub rack: Vec<(f64, bool)>,
+    /// each fighter's pinch bank, 0 (spent) to 1 (charged)
+    pub bank: Vec<f64>,
+    /// each whip that is out: whose, and points along its line from the hand to the tip
+    pub whips: Vec<(usize, Vec<V3>)>,
     /// what happened, for the view and the sound to drain
     pub events: Vec<Event>,
     pub time: f64,
@@ -1005,6 +1029,8 @@ impl Mirror {
             bolts: Vec::new(),
             charges: Vec::new(),
             rack: Vec::new(),
+            bank: Vec::new(),
+            whips: Vec::new(),
             events: Vec::new(),
             time: 0.0,
             t0: 0.0,
@@ -1346,6 +1372,15 @@ impl Mirror {
                 }
             })
             .collect();
+        self.whips = jlist(&head["whips"])
+            .iter()
+            .map(|a| {
+                let v: Vec<f64> = a.as_array().map_or(Vec::new(), |a| a.iter().map(jf).collect());
+                let pts = v.get(1..).unwrap_or(&[]).chunks_exact(3).map(|c| V3::new(c[0], c[1], c[2])).collect();
+                (v.first().copied().unwrap_or(0.0) as usize, pts)
+            })
+            .collect();
+        self.bank = jlist(&head["bank"]).iter().map(jf).collect();
         self.rack = jlist(&head["rack"])
             .iter()
             .map(|a| (jf(&a[0]), a[1].as_bool().unwrap_or(true)))

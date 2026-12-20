@@ -176,6 +176,10 @@ pub struct Seen {
     pub charges: Vec<SeenCharge>,
     /// each fighter's rack, by crew index: charges ready (fractional while one is printed), and air where they stand
     pub rack: Vec<(f32, bool)>,
+    /// each fighter's pinch bank, by crew index: 0 (spent) to 1 (charged)
+    pub bank: Vec<f32>,
+    /// each whip that is out: whose (crew index), and points along its line from the hand to the tip
+    pub whips: Vec<(usize, Vec<Vec3>)>,
     /// what happened since the last frame, in order
     pub events: Vec<Event>,
 }
@@ -386,6 +390,10 @@ pub fn from_sim(g: &Game, alpha: f32, real: f32, seen: &mut Seen, mem: &mut Memo
     seen.rack = (0..s.crew.len())
         .map(|c| (s.charges.held(c) as f32, s.air_at(s.crew[c].f.pos)))
         .collect();
+    seen.bank = (0..s.crew.len()).map(|c| s.pinch.bank(c) as f32).collect();
+    seen.whips = (0..s.crew.len())
+        .filter_map(|c| s.whips.shown(c).map(|w| (c, w.p.iter().map(|&p| v3(p)).collect())))
+        .collect();
 
     seen.events.clear();
     if stepped {
@@ -418,6 +426,8 @@ pub fn from_mirror(m: &Mirror, events: &[Event], real: f32, seen: &mut Seen, mem
         seen.bolts.clear();
         seen.charges.clear();
         seen.rack.clear();
+        seen.bank.clear();
+        seen.whips.clear();
         seen.events.clear();
         return;
     }
@@ -542,6 +552,8 @@ pub fn from_mirror(m: &Mirror, events: &[Event], real: f32, seen: &mut Seen, mem
         });
     }
     seen.rack = m.rack.iter().map(|&(n, air)| (n as f32, air)).collect();
+    seen.bank = m.bank.iter().map(|&b| b as f32).collect();
+    seen.whips = m.whips.iter().map(|(c, pts)| (*c, pts.iter().map(|&p| v3(p)).collect())).collect();
     seen.charges.clear();
     for mn in &m.charges {
         seen.charges.push(SeenCharge {

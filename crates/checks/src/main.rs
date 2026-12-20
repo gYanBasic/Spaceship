@@ -15,6 +15,8 @@ mod mobwalk;
 mod pack;
 mod robots;
 mod charges;
+mod whip;
+mod pinch;
 mod same;
 // the fighter's checks
 mod arc;
@@ -65,6 +67,16 @@ const CHECKS: &[(&str, Check, &str)] = &[
         "charges",
         charges::run,
         "lightning charges: groups, seizing without cutting, wear, no air, the rack, E, kill rates",
+    ),
+    (
+        "pinch",
+        pinch::run,
+        "the magnetic pinch: the coil jams what it hits, a spent bank only knocks, crushed for good, dropped whole, the giant",
+    ),
+    (
+        "whip",
+        whip::run,
+        "the whip: lashes landing, cuts that wear before they take a limb, grabs that yank and throw, the giant, cost",
     ),
     // the fighter's checks
     ("arc", arc::run, "blade speed through one swing"),

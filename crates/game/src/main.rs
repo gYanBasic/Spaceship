@@ -2,7 +2,7 @@
 //!
 //! Playing:
 //!   game                                   the ship, with the sword and six small robots
-//!   game --map arena|ship|deep|hall        where to fight;  --arm sword|mallet|gun|mines  what to hold
+//!   game --map arena|ship|deep|hall        where to fight;  --arm sword|mallet|gun|mines|whip  what to hold
 //!   game --host [port]                     play, and let others join (UDP, port 8080 unless given)
 //!   game --join <host[:port]>              join someone's game: their game runs the fight, this window shows it
 //!   game --mute                            no sound (for test runs)

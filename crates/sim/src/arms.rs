@@ -35,7 +35,7 @@ pub struct Arm {
 }
 
 // Q is the thrust with the sword and the leap slam with the mallet; the gun has neither, and no block.
-pub const ARMS: [Arm; 4] = [
+pub const ARMS: [Arm; 5] = [
     Arm {
         name: "sword",
         hands: 1,
@@ -94,6 +94,21 @@ pub const ARMS: [Arm; 4] = [
         hip: true,
         skills: &["attack", "bash", "dodge", "jump"],
     },
+    // the monofilament whip (whips.rs): a grip at the hip that the line reels out of. Left click lashes, Q grabs.
+    Arm {
+        name: "whip",
+        hands: 1,
+        mass: 3.0,
+        grip: 0.1,
+        front: 0.2,
+        ends: [-0.1, 0.18],
+        head: None,
+        muzzle: None,
+        draw: 1.0,
+        gather: 1.0,
+        hip: true,
+        skills: &["attack", "dodge", "jump"],
+    },
 ];
 
 /// A weapon by name (JS `ARMS[name]`). Unknown names get the sword, so a bad config never panics.
@@ -119,6 +134,9 @@ pub mod HARM {
     pub const BEAM: f64 = 13.0;
     /// one lightning strike from a charge
     pub const ZAP: f64 = 2.5;
+    /// the whip's tip cutting a robot or the giant; and sawing, per second held round a part
+    pub const LASH: f64 = 2.5;
+    pub const SAW: f64 = 2.0;
 }
 /// JS `HARM[mode]` for a fighter's mode: None for modes that do no harm by themselves.
 pub fn harm_of(mode: &str) -> Option<f64> {
@@ -138,6 +156,8 @@ pub fn harm_of(mode: &str) -> Option<f64> {
 }
 
 pub const BOLT: f64 = 42.0;
+/// The heaviest loose piece (kg) a hammer blow smashes on through rather than stopping on.
+pub const LIGHT: f64 = 150.0;
 pub const REACH: f64 = 9.0;
 
 /// How a blow lands: kind cut | blunt | pierce, where, which way, an overhead cut, and its size.
@@ -1133,8 +1153,11 @@ MobHow { kind: "pierce", at: h.p, dir: d, n: None, part: Some(q), size: 0.3 },
                     continue;
                 }
                 let p = &self.parts[id];
+                let stamp = self.crew[w].f.stamp as i32;
                 if p.owner == Owner::F
                     || (p.z.is_some_and(|z| self.mobs.get(z).alive) && !p.gone)
+                    // what this blow has just smashed: it carries on through the pieces
+                    || p.z.is_some_and(|z| self.mobs.get(z).hit_by == stamp)
                     || p.p.distance_to(c) > p.rad + R
                 {
                     continue;
@@ -1223,7 +1246,10 @@ MobHow { kind: "pierce", at: h.p, dir: d, n: None, part: Some(q), size: 0.3 },
         };
         self.log.met.push(format!("{mode} {what}"));
         self.emit("pound", ev!["p" => at, "dir" => dir, "power" => power, "what" => &what]);
-        self.emit("meet", ev!["what" => &what, "mode" => mode, "p" => at]);
+        // the moment of impact (the picture holds on it): not for light wreckage smashed on through
+        if live || self.parts[id].mass > LIGHT {
+            self.emit("meet", ev!["what" => &what, "mode" => mode, "p" => at]);
+        }
         if !live {
             let mut s = Vec::with_capacity(9);
             for _ in 0..9 {
@@ -1234,8 +1260,14 @@ MobHow { kind: "pierce", at: h.p, dir: d, n: None, part: Some(q), size: 0.3 },
                 let j = dir.set_y(0.3).scale((self.parts[id].mass * 6.0).min(1400.0));
                 self.world.bodies[rb].apply_impulse_at_point(j.r(), at.r(), true);
             }
+            let heavy = self.parts[id].mass > LIGHT;
             self.shatter(id, at, 0.75, &s, dir);
-            return self.bounce();
+            // light wreckage does not stop it: the head smashes on through
+            if heavy {
+                return self.bounce();
+            }
+            self.crew[w].f.met = false;
+            return;
         }
         let r = 0.34 + 0.2 * load;
         let mut cells = Vec::new();
@@ -1271,6 +1303,8 @@ MobHow { kind: "pierce", at: h.p, dir: d, n: None, part: Some(q), size: 0.3 },
                 act.t = 0.0;
             }
         }
+        // the pinch's coil, with its bank full: the limb goes numb
+        self.pinch_giant(id, at, dir);
         self.driven_home(
             (if slam { 3600.0 } else { 1650.0 }) * (1.0 + 2.7 * load) * force.sqrt(),
             dir,

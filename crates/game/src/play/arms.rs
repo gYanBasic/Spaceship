@@ -12,6 +12,8 @@ use super::view::{Bits, Cam, Dice, EventExt, Seen, ViewSet};
 use crate::voxels::linear;
 
 mod charges;
+mod pinch;
+mod whip;
 
 /// The weapons' colours (sRGB).
 mod c {
@@ -25,6 +27,9 @@ mod c {
     pub const CORE: u32 = 0xfffaf8;
     pub const SHIELD: u32 = 0x49d8f5;
     pub const ICE: u32 = 0xf2ffff;
+    /// the pinch's coil windings
+    pub const COPPER: u32 = 0xb8743e;
+    pub const COPPER2: u32 = 0x7a4626;
 }
 
 pub struct ArmsPlugin;
@@ -36,7 +41,7 @@ impl Plugin for ArmsPlugin {
             .add_systems(Startup, setup)
             .add_systems(Update, react.in_set(ViewSet::React))
             .add_systems(Update, (draw, field).in_set(ViewSet::Draw))
-            .add_plugins(charges::ChargesPlugin);
+            .add_plugins((charges::ChargesPlugin, whip::WhipPlugin, pinch::PinchPlugin));
     }
 }
 
@@ -65,6 +70,8 @@ fn setup(
         (c::INK2, 0.45, 0.35),
         (c::BONE, 0.55, 0.05),
         (c::BONE2, 0.6, 0.05),
+        (c::COPPER, 0.35, 0.9),
+        (c::COPPER2, 0.45, 0.8),
     ] {
         m.insert(
             hex,
@@ -97,6 +104,16 @@ fn setup(
 
 /// A laser part: the laser colour lit from within, `k` times as bright (its own material, as the JS changes each one's
 /// glow on its own).
+/// The pinch's light: pale electric blue, the colour of current (cyan is the shield's alone).
+const PINCH: u32 = 0x8fb6ff;
+fn pinch_light(mats: &mut Assets<StandardMaterial>, k: f32) -> Handle<StandardMaterial> {
+    mats.add(StandardMaterial {
+        base_color: lit(PINCH, 0.6),
+        emissive: lit(PINCH, k).into(),
+        perceptual_roughness: 0.4,
+        ..default()
+    })
+}
 fn glow_mat(mats: &mut Assets<StandardMaterial>, k: f32) -> Handle<StandardMaterial> {
     mats.add(laser(c::LASER, k))
 }
@@ -115,6 +132,9 @@ struct Kit {
     mallet: Entity,
     head: Entity,
     glow: Entity,
+    /// the pinch's bank cells, and the light round its coil faces
+    bank: [Handle<StandardMaterial>; 5],
+    faces: Handle<StandardMaterial>,
     gun: Entity,
     cells: [Handle<StandardMaterial>; 3],
     bolts: Vec<Entity>,
@@ -160,65 +180,98 @@ fn new_kit(
     g: f32,
 ) -> Kit {
     let v = Vec3::new;
-    // mallet: a long dark haft and one big eight-sided steel head, bound in bone
+    // the magnetic pinch (the mallet rebuilt, design doc "The magnetic pinch"): a long dark haft with a capacitor
+    // bank on it, five cells that light as it charges; the head a drum of copper coil in a steel frame, a flat coil
+    // face at each end ringed with light that comes up as the bank fills
     let h = sim::arms::arm("mallet").head.unwrap_or(0.72) as f32;
     let glow_m = glow_mat(mats, 1.6 * g);
+    let bank = [0, 1, 2, 3, 4].map(|_| pinch_light(mats, 0.2));
+    let faces = pinch_light(mats, 0.2);
     let (mut head, mut glow) = (Entity::PLACEHOLDER, Entity::PLACEHOLDER);
+    let x_axis = |m: Mesh| lie(along_z(m));
     let mallet = commands
-        .spawn((Transform::IDENTITY, Visibility::Hidden, Name::new("mallet")))
+        .spawn((Transform::IDENTITY, Visibility::Hidden, Name::new("pinch")))
         .with_children(|m| {
-            part(
-                m,
-                meshes,
-                shop,
-                along_z(cylinder(0.036, 0.042, 1.62, 6)),
-                c::INK,
-                v(0.0, 0.0, -0.16),
-            );
+            part(m, meshes, shop, along_z(cylinder(0.034, 0.04, 1.62, 6)), c::INK, v(0.0, 0.0, -0.16));
+            // the grips, bound dark
             for z in [-0.84, -0.4] {
-                part(
-                    m,
-                    meshes,
-                    shop,
-                    along_z(cylinder(0.052, 0.052, 0.24, 6)),
-                    c::BONE2,
-                    v(0.0, 0.0, z),
-                );
+                part(m, meshes, shop, along_z(cylinder(0.048, 0.048, 0.22, 6)), c::INK2, v(0.0, 0.0, z));
             }
-            part(
-                m,
-                meshes,
-                shop,
-                along_z(cylinder(0.062, 0.05, 0.09, 6)),
-                c::DARK,
-                v(0.0, 0.0, -1.0),
-            );
+            part(m, meshes, shop, along_z(cylinder(0.06, 0.05, 0.09, 6)), c::DARK, v(0.0, 0.0, -1.0));
+            // the capacitor bank, between the hands and the head, its cells facing up the haft's side
+            part(m, meshes, shop, bar(0.13, 0.13, 0.42, 0.025), c::STEEL, v(0.0, 0.0, 0.08));
+            for (i, l) in bank.iter().enumerate() {
+                m.spawn((
+                    Mesh3d(meshes.add(bar(0.024, 0.14, 0.055, 0.0))),
+                    MeshMaterial3d(l.clone()),
+                    Transform::from_xyz(0.067, 0.0, -0.08 + i as f32 * 0.075),
+                ));
+                m.spawn((
+                    Mesh3d(meshes.add(bar(0.024, 0.14, 0.055, 0.0))),
+                    MeshMaterial3d(l.clone()),
+                    Transform::from_xyz(-0.067, 0.0, -0.08 + i as f32 * 0.075),
+                ));
+            }
             head = m
                 .spawn((Transform::from_xyz(0.0, 0.0, h), Visibility::Inherited))
                 .with_children(|hd| {
-                    part(hd, meshes, shop, lie(bar(0.4, 0.4, 0.5, 0.11)), c::DARK, Vec3::ZERO);
-                    for s in [-1.0, 1.0] {
-                        part(
-                            hd,
-                            meshes,
-                            shop,
-                            lie(bar(0.48, 0.48, 0.12, 0.13)),
-                            c::STEEL,
-                            v(s * 0.3, 0.0, 0.0),
-                        );
-                        part(
-                            hd,
-                            meshes,
-                            shop,
-                            lie(bar(0.43, 0.43, 0.05, 0.12)),
-                            c::BONE,
-                            v(s * 0.215, 0.0, 0.0),
-                        );
+                    // a wide flat disc, as an electromagnetic forming coil is: a pancake of copper turns. Its rim
+                    // shows the windings as ridged bands; each face is the flat spiral itself, copper turns with dark
+                    // insulation between, round a hub that lights with the bank. A steel frame of blocks holds it.
+                    const R: f32 = 0.31;
+                    const DEEP: f32 = 0.2;
+                    part(hd, meshes, shop, x_axis(cylinder(0.1, 0.1, DEEP + 0.06, 12)), c::DARK, Vec3::ZERO);
+                    let turns = 8;
+                    for i in 0..turns {
+                        let x = -DEEP / 2.0 + (i as f32 + 0.5) * DEEP / turns as f32;
+                        let (r, col) = if i % 2 == 0 { (R, c::COPPER) } else { (R - 0.008, c::COPPER2) };
+                        part(hd, meshes, shop, x_axis(cylinder(r, r, DEEP / turns as f32, 24)), col, v(x, 0.0, 0.0));
                     }
-                    part(hd, meshes, shop, bar(0.15, 0.15, 0.56, 0.04), c::INK2, Vec3::ZERO);
+                    for s in [-1.0f32, 1.0] {
+                        // the spiral: rings from the rim in, copper and dark by turns, each a hair proud of the last
+                        let rings = [R - 0.01, 0.27, 0.245, 0.215, 0.19, 0.16, 0.135, 0.105, 0.08];
+                        for (k, r) in rings.iter().enumerate() {
+                            let col = if k == 0 { c::INK2 } else if k % 2 == 1 { c::COPPER } else { c::INK };
+                            part(
+                                hd,
+                                meshes,
+                                shop,
+                                x_axis(cylinder(*r, *r, 0.01, 24)),
+                                col,
+                                v(s * (DEEP / 2.0 + 0.006 + k as f32 * 0.0025), 0.0, 0.0),
+                            );
+                        }
+                        // the hub: a steel boss with the light in it
+                        part(hd, meshes, shop, x_axis(cylinder(0.06, 0.065, 0.03, 12)), c::STEEL, v(s * (DEEP / 2.0 + 0.04), 0.0, 0.0));
+                        hd.spawn((
+                            Mesh3d(meshes.add(x_axis(cylinder(0.04, 0.04, 0.012, 12)))),
+                            MeshMaterial3d(faces.clone()),
+                            Transform::from_xyz(s * (DEEP / 2.0 + 0.056), 0.0, 0.0),
+                        ));
+                    }
+                    // the frame: steel blocks round the rim, wider than the coil, a slot of light in each; none where
+                    // the haft comes in
+                    for k in 0..8 {
+                        let a = k as f32 * std::f32::consts::TAU / 8.0;
+                        if (a - std::f32::consts::PI).abs() < 0.1 {
+                            continue;
+                        }
+                        let q = Quat::from_rotation_x(-a - std::f32::consts::FRAC_PI_2);
+                        let out = Vec3::new(0.0, a.sin(), a.cos());
+                        hd.spawn((
+                            Mesh3d(meshes.add(bar(DEEP + 0.08, 0.07, 0.1, 0.015))),
+                            MeshMaterial3d(shop.mats[&c::STEEL].clone()),
+                            Transform::from_translation(out * (R + 0.02)).with_rotation(q),
+                        ));
+                        hd.spawn((
+                            Mesh3d(meshes.add(bar(DEEP - 0.02, 0.012, 0.03, 0.0))),
+                            MeshMaterial3d(faces.clone()),
+                            Transform::from_translation(out * (R + 0.056)).with_rotation(q),
+                        ));
+                    }
                     glow = hd
                         .spawn((
-                            Mesh3d(meshes.add(lie(bar(0.425, 0.425, 0.09, 0.115)))),
+                            Mesh3d(meshes.add(x_axis(cylinder(0.33, 0.33, 0.24, 24)))),
                             MeshMaterial3d(glow_m.clone()),
                             Transform::IDENTITY,
                             Visibility::Hidden,
@@ -412,6 +465,8 @@ fn new_kit(
         mallet,
         head,
         glow,
+        bank,
+        faces,
         gun,
         cells,
         bolts,
@@ -511,6 +566,27 @@ fn draw(
             show(&mut tf, k.glow, on > 0.02);
             if let Ok((mut t, _)) = tf.get_mut(k.glow) {
                 t.scale = Vec3::new(0.4 + on * 1.5, 1.01 + on * 0.05, 1.01 + on * 0.05);
+            }
+            // the bank: its cells light one by one as it charges; full, they and the coil faces burn and flicker
+            let bank = seen.bank.get(i).copied().unwrap_or(1.0);
+            let full = bank >= 1.0;
+            let flick = 0.85 + 0.15 * (now as f32 * 31.0).sin();
+            for (n, cell) in k.bank.iter().enumerate() {
+                let lit_k = if full {
+                    3.2 * flick
+                } else if bank * 5.0 > n as f32 + 1.0 {
+                    1.6
+                } else if bank * 5.0 > n as f32 {
+                    0.3 + 1.3 * (bank * 5.0 - n as f32)
+                } else {
+                    0.08
+                };
+                if let Some(mut m) = mats.get_mut(cell) {
+                    m.emissive = lit(PINCH, lit_k * g).into();
+                }
+            }
+            if let Some(mut m) = mats.get_mut(&k.faces) {
+                m.emissive = lit(PINCH, if full { 5.0 * flick } else { 0.15 + 0.6 * bank } * g).into();
             }
         }
         if dt > 0.0 {

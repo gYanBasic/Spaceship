@@ -79,6 +79,7 @@ impl Run {
                 rmb: false,
                 lmb: false,
                 held: false,
+                q: false,
             },
             &by_id(&self.sim),
         );

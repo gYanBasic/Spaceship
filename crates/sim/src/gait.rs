@@ -140,8 +140,12 @@ impl Gait {
             yaw_dir(yaw)
         };
         let s_len = (l.stride)(v);
-        let b = (l.plant)(v);
         let along = dir.dot(yaw_dir(yaw));
+        // going sideways or backwards there is no flight: one foot stays down until the other lands (a shuffle, not
+        // a run, which would hop along on both feet); going forwards, the run as it is
+        let side = clamp((0.6 - along) / 0.5, 0.0, 1.0);
+        let b = (l.plant)(v);
+        let b = b + (b.max(0.56) - b) * side;
         if !self.going && v > l.start {
             self.going = true;
             let back = if (self.feet[0].p - self.feet[1].p).dot(dir) < 0.0 {

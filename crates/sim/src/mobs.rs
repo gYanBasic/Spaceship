@@ -52,7 +52,7 @@ const LEGS: Legs = Legs {
     drive: 0.0,
 };
 /// What comes off with a part: an arm from the elbow down, a leg from the knee down.
-fn chain(k: &str) -> Option<&'static [&'static str]> {
+pub(crate) fn chain(k: &str) -> Option<&'static [&'static str]> {
     Some(match k {
         "uarmL" => &["uarmL", "farmL"],
         "uarmR" => &["uarmR", "farmR"],
@@ -234,7 +234,7 @@ impl Sim {
     fn zm(&mut self, id: MobId) -> &mut Mob {
         &mut self.mobs.all[id.0 as usize]
     }
-    fn mob_set(&mut self, id: MobId, mode: &'static str) {
+    pub(crate) fn mob_set(&mut self, id: MobId, mode: &'static str) {
         let z = self.zm(id);
         z.mode = mode;
         z.t = 0.0;
@@ -613,6 +613,19 @@ impl Sim {
                     self.zm(zid).jerk = 1.0;
                 }
                 if t > 0.8 {
+                    self.mob_set(zid, "walk");
+                }
+            }
+            "pinched" => {
+                // a joint crushed by the pinch's coil: it stands seized, straining now and then, until it frees
+                lit = 0.55;
+                turn = 0.0;
+                goal = zyaw;
+                if self.random() < 0.04 {
+                    self.zm(zid).jerk = 1.0;
+                }
+                let z = self.mobs.get(zid);
+                if z.t > z.jam {
                     self.mob_set(zid, "walk");
                 }
             }
@@ -1822,6 +1835,7 @@ impl Sim {
                 continue;
             }
             let mut at = None;
+            let mut hit = None;
             let mut i = 1;
             while i <= 3 && at.is_none() {
                 let c = a.add_scaled(mv, i as f64 / 3.0);
@@ -1832,6 +1846,7 @@ impl Sim {
                     }
                     at = self.touch(p, c, 0.3);
                     if at.is_some() {
+                        hit = Some(p);
                         break;
                     }
                 }
@@ -1849,14 +1864,21 @@ impl Sim {
                 (if slam { HARM::LEAP } else { HARM::MALLET }) * power,
                 MobHow::new("blunt", at, dir.set_y(0.15), 0.7),
             );
+            // the pinch's coil, with its bank full, on what the blow left standing: the joint under the face is
+            // crushed and the robot seizes where it stands (pinch.rs) instead of flying
+            if self.pinch_mob(zid, hit, at, dir) {
+                continue;
+            }
             self.knock_mob(zid, dir.scale(7.0 * power).set_y(2.5));
         }
     }
     /// A slam's shock through the floor: robots near it are thrown and hurt.
     pub fn quake_mobs(&mut self, at: V3, scale: f64) {
+        let stamp = self.crew[self.who].f.stamp as i32;
         for zid in self.mobs.live.clone() {
             let z = self.mobs.get(zid);
-            if !z.alive {
+            // a robot this blow has struck already (a pinched one seized where it stands) is not struck again
+            if !z.alive || z.hit_by == stamp {
                 continue;
             }
             let d = (z.pos - at).set_y(0.0);

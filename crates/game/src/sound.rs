@@ -63,6 +63,17 @@ pub const NAMES: &[&str] = &[
     "fizzle",
     "dry",
     "vent",
+    "lash",
+    "snap",
+    "crack",
+    "scratch",
+    "wrap",
+    "saw",
+    "yank",
+    "unwrap",
+    "pinch",
+    "crushed",
+    "unlocked",
     "step",
     "notice",
     "zwake",
@@ -125,6 +136,11 @@ pub fn gap(name: &str) -> f64 {
         "fizzle" => 0.1,
         "dry" => 0.25,
         "stick" => 0.04,
+        "crack" => 0.05,
+        "snap" => 0.08,
+        "scratch" => 0.06,
+        "saw" => 0.1,
+        "yank" => 0.15,
         _ => 0.0,
     }
 }
@@ -286,6 +302,44 @@ pub fn voices(name: &str, p: &SoundParams) -> Vec<Voice> {
         "fizzle" => v.push(burst(Highpass, 5000.0, 1.0, 0.16, 0.3, 0.0)),
         "dry" => v.push(ring(1900.0, 0.08, 0.03, Square)),
         "vent" => v.push(burst(Lowpass, 1600.0, 0.7, 0.6, 1.2, 300.0)),
+        // the whip: a rising swish as the line goes out, the tip's sharp dry crack, a buzz as it wraps or saws
+        "lash" => v.push(burst(Bandpass, 500.0, 1.2, 0.4, 0.2, 3600.0)),
+        // the tip through the sound barrier: a hard dry report
+        "snap" => {
+            v.push(burst(Highpass, 2600.0, 0.7, 1.0, 0.045, 0.0));
+            v.push(burst(Bandpass, 1200.0, 0.9, 0.5, 0.08, 400.0));
+        }
+        // the tip into something: the report with a heavy thump under it
+        "crack" => {
+            v.push(burst(Highpass, 3000.0, 0.8, 0.9, 0.06, 0.0));
+            v.push(burst(Bandpass, 1800.0, 1.0, 0.5, 0.12, 500.0));
+            v.push(ring(90.0 * r, 0.6, 0.16, Sine));
+        }
+        "scratch" => v.push(burst(Highpass, 4200.0, 1.0, 0.25, 0.06, 0.0)),
+        "wrap" => {
+            v.push(burst(Bandpass, 2600.0, 2.5, 0.35, 0.14, 900.0));
+            v.push(ring(520.0, 0.1, 0.1, Triangle));
+        }
+        "saw" => v.push(burst(Bandpass, 3800.0, 4.0, 0.25, 0.1, 3300.0)),
+        "yank" => {
+            v.push(burst(Lowpass, 900.0, 1.0, 0.45, 0.2, 200.0));
+            v.push(ring(160.0 * r, 0.25, 0.15, Sine));
+        }
+        "unwrap" => v.push(burst(Highpass, 2600.0, 1.0, 0.2, 0.12, 5000.0)),
+        // the pinch's coil: a magnetic slam, a deep thump with a hard electric crack on it and a ringing buzz
+        "pinch" => {
+            v.push(ring(55.0 * r, 0.9, 0.35, Sine));
+            v.push(burst(Highpass, 2800.0, 0.8, 0.8, 0.07, 0.0));
+            v.push(ring(240.0 * r, 0.25, 0.3, Square));
+        }
+        "crushed" => {
+            v.push(burst(Lowpass, 700.0, 1.0, 0.5, 0.3, 160.0));
+            v.push(ring(70.0 * r, 0.4, 0.3, Sine));
+        }
+        "unlocked" => {
+            v.push(ring(1400.0, 0.2, 0.08, Square));
+            v.push(burst(Lowpass, 900.0, 1.0, 0.4, 0.25, 200.0));
+        }
         "step" => v.push(burst(Lowpass, 340.0, 1.0, 0.1, 0.07, 120.0)),
         "notice" if !p.robot => v.push(ring(880.0, 0.16, 0.14, Square)),
         // a broken motor groaning
