@@ -74,6 +74,13 @@ pub const NAMES: &[&str] = &[
     "pinch",
     "crushed",
     "unlocked",
+    "pulse",
+    "ablate",
+    "punch",
+    "launch",
+    "overheat",
+    "cooled",
+    "dud",
     "step",
     "notice",
     "zwake",
@@ -340,6 +347,37 @@ pub fn voices(name: &str, p: &SoundParams) -> Vec<Voice> {
             v.push(ring(1400.0, 0.2, 0.08, Square));
             v.push(burst(Lowpass, 900.0, 1.0, 0.4, 0.25, 200.0));
         }
+        // the ablation laser: a pulse is a hard thin snap of light, lower and heavier when loaded; where it lands the
+        // plate flashes to vapour with a hiss and a crack; the jet that launches you a deep whoomph
+        "pulse" => {
+            v.push(Voice::Zap { freq: (2600.0 - 1200.0 * p.load) * r });
+            v.push(burst(Highpass, 3800.0, 1.0, 0.2 + 0.3 * p.load, 0.04 + 0.08 * p.load, 0.0));
+            if p.load > 0.3 {
+                v.push(ring(90.0 * r, 0.5 * p.load, 0.25, Sine));
+            }
+        }
+        "ablate" => {
+            v.push(burst(Bandpass, 3200.0, 1.4, 0.3 + 0.25 * p.load, 0.18 + 0.15 * p.load, 1400.0));
+            v.push(burst(Highpass, 2600.0, 0.8, 0.35, 0.05, 0.0));
+        }
+        // through a body: a tearing crack and a heavy thump
+        "punch" => {
+            v.push(burst(Highpass, 2200.0, 0.7, 0.9, 0.09, 0.0));
+            v.push(burst(Bandpass, 900.0, 1.0, 0.6, 0.2, 2600.0));
+            v.push(ring(70.0 * r, 0.7, 0.22, Sine));
+        }
+        "launch" => {
+            v.push(burst(Lowpass, 700.0, 0.8, 0.8, 0.35, 120.0));
+            v.push(ring(48.0 * r, 0.8, 0.3, Sine));
+        }
+        // shut off by heat: a falling alarm tone and the sink venting; cool again, a short rising ping
+        "overheat" => {
+            v.push(ring(1250.0, 0.18, 0.12, Square));
+            v.push(ring(830.0, 0.15, 0.18, Square));
+            v.push(burst(Highpass, 3000.0, 0.7, 0.35, 0.9, 900.0));
+        }
+        "cooled" => v.push(ring(1660.0, 0.14, 0.08, Sine)),
+        "dud" => v.push(ring(2100.0, 0.08, 0.025, Square)),
         "step" => v.push(burst(Lowpass, 340.0, 1.0, 0.1, 0.07, 120.0)),
         "notice" if !p.robot => v.push(ring(880.0, 0.16, 0.14, Square)),
         // a broken motor groaning

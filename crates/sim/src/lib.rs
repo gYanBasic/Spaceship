@@ -29,6 +29,7 @@ pub mod machines;
 pub mod charges;
 pub mod whip;
 pub mod pinch;
+pub mod ablate;
 pub mod whips;
 pub mod mobs;
 pub mod monster;

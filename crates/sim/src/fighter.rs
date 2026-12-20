@@ -809,6 +809,31 @@ impl Sim {
 
     /// Where the weapon wants to be: its middle and its direction. Hip weapons point the muzzle at whatever is being
     /// aimed at; the others are carried upright by the right side, tip leaning back, and a thrust brings the point out.
+    /// The ablation laser, a cannon over the right forearm (ablate.rs). Aimed, the arm is held out straight from the
+    /// shoulder along the line of fire, so the barrel looks down the arm; at rest the forearm is carried level and
+    /// forward by the hip, the cannon pointing a little down and in.
+    fn laser_target(&mut self, on: bool, aim: V3) -> Target {
+        let a = arms::arm("gun");
+        let torso = self.f().parts.get("torso").map(|id| (self.parts[id].p, self.parts[id].q));
+        let f = self.f_mut();
+        let (fwd, right) = (yaw_dir(f.facing), yaw_dir(f.facing - PI / 2.0));
+        let d = if on { aim } else { fwd.add_scaled(UP, -0.22).add_scaled(right, -0.12).normalize() };
+        f.gd = f.gd.lerp(d, 0.16).normalize();
+        let gd = f.gd;
+        let grip = match torso {
+            Some((tp, tq)) if on => {
+                let sh = tp + V3::new(-0.47, 0.56, 0.0).apply_quaternion(tq); // the right shoulder
+                sh.add_scaled(gd, 0.84).add_scaled(UP, -0.06)
+            }
+            _ => f
+                .pos
+                .add_scaled(right, 0.36)
+                .add_scaled(fwd, 0.22)
+                .set_y(1.02 + f.air - f.low * 0.7),
+        };
+        Target { grip, d: gd, com: grip.add_scaled(gd, a.grip) }
+    }
+
     pub fn sword_target(&mut self) -> Target {
         let a = arms::arm(self.f().arm);
         if self.f().climb.now.is_some() {
@@ -839,6 +864,9 @@ impl Sim {
                     .set_y(d.y);
             }
             d.y = clamp(d.y, -0.75, 0.75);
+            if self.f().arm == "gun" {
+                return self.laser_target(on, d);
+            }
             let f = self.f_mut();
             f.gd = f.gd.lerp(d, if f.mode == "beam" { 0.035 } else { 0.13 }).normalize();
             let gd = f.gd;
@@ -1695,10 +1723,16 @@ impl Sim {
                 }
                 f.spent = false;
                 if f.arm == "gun" {
-                    go(f, "beam");
+                    // the ablation laser: the loaded pulse goes, unless the heat shut it off meanwhile (ablate.rs)
                     let load = f.load;
-                    let p = self.crew[w].s.p;
-                    self.emit("beam", ev!["p" => p, "load" => load]);
+                    f.struck = false;
+                    go(f, "recover");
+                    if self.overheated() {
+                        let p = self.crew[w].s.p;
+                        self.emit("dud", ev!["p" => p]);
+                    } else {
+                        self.pulse(load);
+                    }
                 } else {
                     launch(f);
                 }
@@ -1716,11 +1750,18 @@ impl Sim {
                     }
                     return;
                 }
+                if f.shot == 0.0 && self.ablate.hot(w) {
+                    // shut off by its heat: a dry click, nothing more (ablate.rs)
+                    let p = self.crew[w].s.p;
+                    self.emit("dud", ev!["p" => p]);
+                    go(&mut self.crew[w].f, "guard");
+                    return;
+                }
                 if f.shot == 0.0 {
                     let t = f.t;
                     let (p, d) = self.muzzle();
                     if (t > 0.04 && (self.gun_aim() - p).normalize().dot(d) > 0.985) || t > 0.3 {
-                        self.shoot();
+                        self.pulse(0.0);
                         let f = &mut self.crew[w].f;
                         f.shot = f.t;
                     }

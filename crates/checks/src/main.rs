@@ -17,6 +17,7 @@ mod robots;
 mod charges;
 mod whip;
 mod pinch;
+mod laser;
 mod same;
 // the fighter's checks
 mod arc;
@@ -72,6 +73,11 @@ const CHECKS: &[(&str, Check, &str)] = &[
         "pinch",
         pinch::run,
         "the magnetic pinch: the coil jams what it hits, a spent bank only knocks, crushed for good, dropped whole, the giant",
+    ),
+    (
+        "laser",
+        laser::run,
+        "the ablation laser: pulses shove, a second throws, loaded throws, the floor launches you, heat shuts it off, the giant",
     ),
     (
         "whip",

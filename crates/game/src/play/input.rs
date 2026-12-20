@@ -1187,6 +1187,10 @@ fn clock(
             "yank" => c.freeze = c.freeze.max(0.04),
             // the pinch's coil firing: the heaviest hold of all
             "pinch" => c.freeze = c.freeze.max(0.09),
+            // the laser's jet: a blink of a hold, longer for a loaded pulse
+            // a pulse through a body it killed: a real hold
+            "punch" => c.freeze = c.freeze.max(0.08),
+            "ablate" => c.freeze = c.freeze.max(0.02 + 0.05 * e.num("load").unwrap_or(0.0)),
             "finish" => {
                 c.freeze = 0.16;
                 c.after = 1.1;
