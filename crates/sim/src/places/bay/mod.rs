@@ -10,7 +10,7 @@
 //!   original: every part with its job, clean and purposeful, placed in the order the jobs depend on each other (the
 //!     machine; what serves it: bore, coils, banks, feeds, coolant stacks, gantries, balcony, terraces, ramps; the
 //!     ship's frames);
-//!   decay: the launch froze when SOLUS woke, centuries ago, and the bay has been in disarray since;
+//!   decay: the launch froze when SOLUS turned, centuries ago, and the bay has been in disarray since;
 //!   adaptation: what the robots made of it since, in generations, each built on the last: thinner, rougher, boxy and
 //!     bracketed on, making walkways, passages and openings the original never had.
 //!
