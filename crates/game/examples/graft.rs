@@ -7,14 +7,16 @@
 //! more reach and power on that side, slower turning, a lopsided walk, more power drawn, and it comes off more easily.
 //! Every number is in `sim::body::Tune`.
 //!
-//!   cargo run -p game --example graft -- [--bot upright|tracked|spider] [--giant] [--rack] [--yard] [--shots <dir>]
+//!   cargo run -p game --example graft -- [--bot upright|tracked|spider|flyer] [--giant] [--rack] [--yard] [--shots <dir>]
 //!
-//! Three types of bot: upright, tracked and spider (sim::body::TYPES), each with its own gear in its own colours: a
-//! part couples only on the type it was made for. Heads fit any type.
+//! Four types of bot: upright, tracked, spider and flyer (sim::body::TYPES), each with its own gear in its own colours:
+//! a part couples only on the type it was made for. Heads, power plants and batteries fit any type. The flyer is built
+//! smaller (1.0 m to start), walks, and flies on the four jump jets of its pack: Space held takes off and climbs,
+//! C held drops, WASD flies; let go and it hovers. Flying draws power, the more the faster; empty, it drops.
 //!
 //! Keys: H take the part at your feet (H again or Esc: leave it), 1-9 where it goes, N drop a rack of test parts
 //! around you (every limb kind in every size class, robot-made and your own spares), Y the parts yard (a whole
-//! medium bot and a whole large one in rows: the upright's every part, the tracked and the spider's hips and legs),
+//! medium bot and a whole large one in rows, every type's every part, and the internals),
 //! T start again small as the next type of bot, R start again small; the game's own keys otherwise. `--bot` picks
 //! the type to start as; `--giant` lets the giant fight too; `--rack` drops the test rack at the start; `--yard`
 //! starts in the parts yard, without robots; `--shots <dir>`
@@ -32,7 +34,7 @@ use game::play::view::parts::{Drawing, Drawn};
 use game::play::{Game, Play, PlayPlugin, Start};
 use game::sound::SoundBank;
 use sim::Cfg;
-use sim::body::{Body, CLASS_H, CLASS_NAME, Fill, Maker, NANO};
+use sim::body::{Body, CLASS_NAME, Fill, Maker, NANO};
 use sim::math::V3;
 
 #[derive(Resource, Clone)]
@@ -63,7 +65,7 @@ fn parse() -> Args {
                 let want = args.get(i + 1).map(String::as_str).unwrap_or("");
                 match sim::body::TYPES.iter().find(|(n, _)| *n == want) {
                     Some((n, _)) => a.bot = n,
-                    None => eprintln!("--bot upright|tracked|spider"),
+                    None => eprintln!("--bot upright|tracked|spider|flyer"),
                 }
                 i += 1;
             }
@@ -109,6 +111,8 @@ fn main() -> AppExit {
     .add_systems(Update, keys.before(Play::Input))
     .add_systems(Update, tick.after(Play::Step).before(Play::Sync))
     .add_systems(Update, nano.after(Play::Sync).before(Play::Draw))
+    .init_resource::<Jets>()
+    .add_systems(Update, jet_flames.after(Play::Sync).before(Play::Draw))
     .add_systems(EguiPrimaryContextPass, screen);
     if args.shots.is_some() {
         app.add_systems(Startup, mute)
@@ -354,6 +358,210 @@ fn ease(t: f64) -> f32 {
     (t * t * (3.0 - 2.0 * t)) as f32
 }
 
+/// A flyer's jet flames: a short flame at each jump jet's nozzle, the smoke they trail, a light under the pack.
+#[derive(Resource, Default)]
+struct Jets {
+    flames: Vec<(Entity, Handle<game::play::plasma::FireMaterial>)>,
+    smoke: Vec<Smoke>,
+    /// seconds until each jet puffs again
+    next: [f32; 4],
+    light: Option<Entity>,
+    quad: Option<Handle<Mesh>>,
+}
+
+/// One puff of smoke: where it is, how it drifts, how far through its life.
+struct Smoke {
+    e: Entity,
+    mat: Handle<game::play::plasma::FireMaterial>,
+    p: Vec3,
+    v: Vec3,
+    t: f32,
+    life: f32,
+    size: f32,
+}
+
+/// How many puffs of smoke there can be at once, and how often each firing jet puffs (s).
+const SMOKE_MAX: usize = 48;
+const SMOKE_EVERY: f32 = 0.06;
+
+/// Fire at each jump jet that fires: a short flame at the nozzle along its way, turned to the camera, bigger and
+/// hotter with more thrust (climbing, flying fast), smaller as the lift fails; smoke puffing out of it, drifting off
+/// and spreading as it cools to grey; a warm light thrown on the floor below. Nothing while it walks.
+#[allow(clippy::too_many_arguments)]
+fn jet_flames(
+    mut commands: Commands,
+    time: Res<Time>,
+    game: Res<Game>,
+    mut jets: ResMut<Jets>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut fires: ResMut<Assets<game::play::plasma::FireMaterial>>,
+    gain: Option<Res<game::play::plasma::Gain>>,
+    mut dice: ResMut<game::play::view::Dice>,
+    cams: Query<&GlobalTransform, With<Camera3d>>,
+    mut tf: Query<(&mut Transform, &mut Visibility)>,
+    mut lights: Query<&mut PointLight>,
+) {
+    use game::play::view::sync::{quat, v3};
+    let gain = gain.map_or(1.0, |g| g.0);
+    let now = time.elapsed_secs();
+    let dt = time.delta_secs().min(0.05);
+    let jets = &mut *jets;
+    let quad = jets
+        .quad
+        .get_or_insert_with(|| meshes.add(Rectangle::new(1.0, 1.0)))
+        .clone();
+    let spawn = |commands: &mut Commands, fires: &mut Assets<game::play::plasma::FireMaterial>, kind: u32, seed: f32| {
+        let mut m = game::play::plasma::fire_mat(kind, seed, gain);
+        m.u.heat = 1.0;
+        let mat = fires.add(m);
+        let e = commands
+            .spawn((
+                Mesh3d(quad.clone()),
+                MeshMaterial3d(mat.clone()),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                bevy::light::NotShadowCaster,
+                bevy::camera::visibility::NoFrustumCulling,
+            ))
+            .id();
+        (e, mat)
+    };
+    while jets.flames.len() < 4 {
+        let seed = jets.flames.len() as f32 * 13.7;
+        let f = spawn(&mut commands, &mut fires, 5, seed);
+        jets.flames.push(f);
+    }
+    if jets.light.is_none() {
+        jets.light = Some(
+            commands
+                .spawn((
+                    PointLight { color: Color::srgb(1.0, 0.45, 0.2), intensity: 0.0, range: 5.0, shadow_maps_enabled: false, ..default() },
+                    Transform::IDENTITY,
+                ))
+                .id(),
+        );
+    }
+    let sim = &game.sim;
+    let me = game.me;
+    let eye = cams.iter().next().map(|c| c.translation());
+    // the rotation that lays a camera-facing quad along `way` (its local -y), from `at`
+    let along = |at: Vec3, way: Vec3| {
+        let to_eye = eye.map_or(Vec3::Z, |c| (c - at).normalize_or(Vec3::Z));
+        let y = -way;
+        let x = y.cross(to_eye).normalize_or(Vec3::X);
+        Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y))).normalize()
+    };
+    // the jets that fire: nozzle, way out, thrust, size
+    let mut firing: Vec<(Vec3, Vec3, f32, f32)> = Vec::new();
+    let mut drift = Vec3::ZERO;
+    if let Some(b) = sim.body.get(me)
+        && me < sim.crew.len()
+        && sim.flying(me)
+    {
+        let f = &sim.crew[me].f;
+        let lift = sim.sizes(me).lift as f32;
+        let vel = v3(sim.world.bodies[f.root].linvel().into());
+        drift = vel;
+        let thrust = (lift * (0.55 + 0.25 * (vel.length() / 6.0).min(1.0) + 0.35 * f.wish.y.max(0.0) as f32)).min(1.2);
+        for n in b.nodes.iter().filter(|n| n.kind == "jet") {
+            let Some(id) = f.parts.get(n.slot) else { continue };
+            let part = &sim.parts[id];
+            let (p, q) = (v3(part.p), quat(part.q));
+            let k = (part.grid.k * part.grid.form[1]) as f32;
+            let way = q * Vec3::NEG_Y;
+            // a nano-matter jet fires weakly
+            let t = if matches!(n.fill, Fill::Liquid) { thrust * 0.5 } else { thrust };
+            firing.push((p + way * (0.45 * k), way, t, (part.grid.k as f32 / 0.57).max(0.6)));
+        }
+    }
+    let mut under = Vec3::ZERO;
+    for (i, (e, mat)) in jets.flames.iter().enumerate() {
+        let Ok((mut t, mut vis)) = tf.get_mut(*e) else { continue };
+        let Some(&(nozzle, way, thrust, k)) = firing.get(i) else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+        under += nozzle;
+        let flick = 0.88 + 0.24 * ((now * 31.0 + i as f32 * 2.1).sin() * 0.5 + 0.5);
+        let len = (0.2 + 0.18 * thrust) * flick * k;
+        let wide = 0.24 * k;
+        t.translation = nozzle + way * (len * 0.45);
+        t.rotation = along(nozzle, way);
+        t.scale = Vec3::new(wide, len, 1.0);
+        *vis = Visibility::Inherited;
+        if let Some(mut m) = fires.get_mut(mat) {
+            m.u.t = now;
+            m.u.pow = thrust.min(1.0);
+            m.u.gain = gain;
+        }
+    }
+    // smoke: each firing jet puffs out past its flame
+    for (i, &(nozzle, way, thrust, k)) in firing.iter().enumerate() {
+        jets.next[i] -= dt;
+        if jets.next[i] > 0.0 || thrust <= 0.05 {
+            continue;
+        }
+        jets.next[i] = SMOKE_EVERY * (1.4 - 0.5 * thrust.min(1.0)) * (0.8 + 0.4 * dice.next());
+        if jets.smoke.len() >= SMOKE_MAX {
+            // the oldest puff starts again here
+            let oldest = (0..jets.smoke.len()).max_by(|&a, &b| (jets.smoke[a].t / jets.smoke[a].life).total_cmp(&(jets.smoke[b].t / jets.smoke[b].life)));
+            if let Some(o) = oldest {
+                let s = jets.smoke.swap_remove(o);
+                commands.entity(s.e).despawn();
+            }
+        }
+        let (e, mat) = spawn(&mut commands, &mut fires, 6, dice.next() * 40.0);
+        let v = way * (1.6 + 1.2 * thrust) + drift * 0.3 + Vec3::new(dice.r(0.8), dice.r(0.5), dice.r(0.8));
+        jets.smoke.push(Smoke {
+            e,
+            mat,
+            p: nozzle + way * (0.32 * k),
+            v,
+            t: 0.0,
+            life: 0.8 + 0.5 * dice.next(),
+            size: 0.18 * k,
+        });
+    }
+    let mut i = 0;
+    while i < jets.smoke.len() {
+        let s = &mut jets.smoke[i];
+        s.t += dt;
+        if s.t >= s.life {
+            let s = jets.smoke.swap_remove(i);
+            commands.entity(s.e).despawn();
+            continue;
+        }
+        // it slows in the air and rises a little as it cools, spreading as it goes
+        s.v = s.v * (-dt * 2.2).exp() + Vec3::Y * (0.9 * dt);
+        s.p += s.v * dt;
+        let k = s.t / s.life;
+        if let Ok((mut t, mut vis)) = tf.get_mut(s.e) {
+            let to_eye = eye.map_or(Vec3::Z, |c| (c - s.p).normalize_or(Vec3::Z));
+            t.translation = s.p;
+            t.rotation = Quat::from_rotation_arc(Vec3::Z, to_eye);
+            t.scale = Vec3::splat(s.size * (1.0 + 3.0 * k));
+            *vis = Visibility::Inherited;
+        }
+        if let Some(mut m) = fires.get_mut(&s.mat) {
+            m.u.t = now;
+            m.u.k = k;
+        }
+        i += 1;
+    }
+    if let Some(l) = jets.light {
+        let on = !firing.is_empty();
+        if on
+            && let Ok((mut t, _)) = tf.get_mut(l)
+        {
+            t.translation = under / firing.len() as f32 + Vec3::new(0.0, -0.4, 0.0);
+        }
+        if let Ok(mut pl) = lights.get_mut(l) {
+            let flick = 0.8 + 0.2 * (now * 23.0).sin();
+            pl.intensity = if on { 45000.0 * flick * gain } else { 0.0 };
+        }
+    }
+}
+
 /// The gaps drawn as thick liquid of tiny glossy cubes that wobble and slide; a graft under way grows the new part out
 /// of its coupling while the liquid around it thins away. Drawing only: the sim treats a gap as a weak part.
 #[allow(clippy::too_many_arguments)]
@@ -399,8 +607,9 @@ fn nano(
                 want.insert(key, (part.grid.clone(), 1.0));
             } else if let Some(p) = growing {
                 // the liquid it is grafted from, in the shape of the gap, thinning as the part grows
-                let mut g = sim::kit::grid(n.kind, n.side, Maker::Envoy, &sim::voxels::fighter_grids(), "");
+                let mut g = sim::kit::grid(n.kind, n.side, Maker::Envoy, &sim::voxels::fighter_grids(), b.plan);
                 g.k = b.size();
+                g.form = sim::kit::form(&sim::body::Build::PLAIN, n.kind, b.plan);
                 want.insert(key, (g, 1.0 - ease(p)));
             }
         }
@@ -521,6 +730,7 @@ fn box_of(kind: &str) -> (f32, f32) {
         "sleg" => (0.09, 0.4),
         "stip" => (0.08, 0.5),
         "tread" => (0.18, 0.3),
+        "jet" => (0.1, 0.22),
         "plant" => (0.16, 0.13),
         "cell" => (0.09, 0.13),
         _ => (0.2, 0.2),
@@ -619,7 +829,7 @@ fn screen(
                     ui,
                     format!(
                         "{} {} bot {:.1} m · gaps {gaps} · oversized {}/{}",
-                        CLASS_NAME[b.class], b.plan, CLASS_H[b.class], e.oversized, tune.oversized_max
+                        CLASS_NAME[b.class], b.plan, b.height(), e.oversized, tune.oversized_max
                     ),
                     13.0,
                     BONE,
@@ -649,6 +859,22 @@ fn screen(
                     11.0,
                     BONE,
                 );
+                if b.plan == "flyer" {
+                    let lift = g.sim.sizes(me).lift;
+                    text(
+                        ui,
+                        format!(
+                            "{} · lift {:.0}% · jets draw {:.2}/s up, +{:.2}/s per m/s{}",
+                            if g.sim.flying(me) { "flying (Space up, C down)" } else { "walking (hold Space to fly)" },
+                            lift * 100.0,
+                            tune.lift_hover,
+                            tune.lift_move,
+                            if lift < 0.99 && g.sim.flying(me) { " · SINKING" } else { "" }
+                        ),
+                        11.0,
+                        if lift < 0.99 && g.sim.flying(me) { BAD } else { BONE },
+                    );
+                }
                 if let Some(gr) = &b.graft {
                     let k = (gr.t / gr.dur).min(1.0);
                     let (r, _) = ui.allocate_exact_size(egui::vec2(220.0, 8.0), egui::Sense::hover());

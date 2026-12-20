@@ -122,8 +122,9 @@ pub fn follow(
         lean *= s;
     }
     let mut want = f.pos.lerp(Vec3::new(m.x, f.pos.y, m.z), lean);
-    // the ground under the fighter, and a little of any jump
-    want.y = 2.1 + f.gy as f32 + (f.air - f.gy) as f32 * 0.3;
+    // the ground under the fighter, a little of any jump, and most of a flight higher than a jump goes
+    let up = (f.air - f.gy) as f32;
+    want.y = 2.1 + f.gy as f32 + up.min(1.2) * 0.3 + (up - 1.2).max(0.0) * 0.85;
     if seen.reset || cam.snap {
         cam.focus = want;
         cam.snap = false;

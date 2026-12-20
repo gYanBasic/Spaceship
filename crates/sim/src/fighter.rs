@@ -1348,9 +1348,11 @@ impl Sim {
         if self.step_climb(v) {
             return; // on a ladder or pulling up onto a ledge: nothing else this step
         }
+        // a flyer up on its vanes is not jumping: it fights and turns in the air as on the ground (crate::graft)
+        let (can_fly, flying) = (self.sizes(w).lift > 0.0, self.flying(w));
         let f = &self.crew[w].f;
-        let airborne = f.lift > 0.06;
-        let walking = f.wish.length_sq() > 0.01;
+        let airborne = f.lift > 0.06 && !flying;
+        let walking = f.wish.set_y(0.0).length_sq() > 0.01;
         let free = ["guard", "windup", "recover"].contains(&f.mode);
 
         // --- judgement: notice first, decide second
@@ -1395,6 +1397,11 @@ impl Sim {
         }
 
         // --- intent
+        let f = &mut self.crew[w].f;
+        // a flyer's Space takes off instead of jumping, and its C drops instead of dodging while it is up
+        if f.queued.is_some_and(|q| (can_fly && q.skill == "jump") || (flying && q.skill == "dodge")) {
+            f.queued = None;
+        }
         let f = &self.crew[w].f;
         if free && !airborne && f.rise >= 1.0 && f.queued.is_some_and(|q| q.skill == "jump") {
             self.try_mantle(); // against a ledge in reach, jump pulls up onto it instead (crate::climb)
@@ -1534,7 +1541,10 @@ impl Sim {
             let k = want.dot(u);
             want = want.add_scaled(u, -k.max(0.0) - ((ROOM - room) * 14.0).min(7.0));
         } // too close to swing: the attack itself opens the distance, whatever the keys say
-        if f.mode == "dodge" {
+        let flown = self.fly_step(w, want, v); // a flyer in the air flies instead (crate::graft)
+        let f = &self.crew[w].f;
+        if flown {
+        } else if f.mode == "dodge" {
             let f = &mut self.crew[w].f;
             f.course = f.dash.unwrap_or(V3::ZERO).scale(12.6 * (1.0 - f.t * 1.1));
             let j = limit((f.course - v).set_y(0.0).scale(30.0), 230.0).scale(FIGHTER_KG * DT);

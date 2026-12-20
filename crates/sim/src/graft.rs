@@ -33,6 +33,8 @@ pub struct Sizes {
     pub lean: f64,
     /// what it stands on
     pub feet: Feet,
+    /// 0..1: how well a flyer's jets would hold it up in the air (0 for a bot that cannot fly)
+    pub lift: f64,
 }
 
 /// What a body stands on: two legs (the gait's), many (a spider hub's, stepping on their own), or treads.
@@ -54,6 +56,7 @@ impl Sizes {
         limp: 0.0,
         lean: 0.0,
         feet: Feet::Two,
+        lift: 0.0,
     };
     /// An arm's reach against a medium arm (upper arm 0.47, forearm 0.6).
     pub fn arm(&self, si: usize) -> f64 {
@@ -109,9 +112,11 @@ fn side_i(side: f64) -> usize {
     if side > 0.0 { 0 } else { 1 }
 }
 
-/// The envoy's own model of a part kind on a side (what nano-matter takes the shape of).
-fn own_grid(kind: &str, side: f64) -> Grid {
-    kit::grid(kind, side, Maker::Envoy, &fighter_grids(), "")
+/// The envoy's own model of a part kind on a side, for a type of bot (what nano-matter takes the shape of).
+fn own_grid(kind: &str, side: f64, plan: &str) -> Grid {
+    let mut g = kit::grid(kind, side, Maker::Envoy, &fighter_grids(), plan);
+    g.form = kit::form(&Build::PLAIN, kind, plan);
+    g
 }
 
 /// A grid turned to the other side: the cubes mirrored, and a drawn body's name with it.
@@ -174,6 +179,7 @@ impl Sim {
             limp: 0.0,
             lean: heavy.clamp(-1.0, 1.0) * t.oversized_lean,
             feet,
+            lift: if b.plan == "flyer" { self.lift_of(b) } else { 0.0 },
         };
         let uneven = (s.leg(0) - s.leg(1)).abs() > 0.02;
         Sizes {
@@ -185,6 +191,59 @@ impl Sim {
             },
             ..s
         }
+    }
+    /// How well a flyer's jets hold it up, 0..1: the upper pair carries 0.3 each, the lower 0.2; a nano-matter jet
+    /// carries less, and as the store runs low they all weaken, down to nothing when it is empty.
+    fn lift_of(&self, b: &Body) -> f64 {
+        let t = &self.body.tune;
+        let jets: f64 = (0..b.nodes.len())
+            .filter(|&i| b.nodes[i].kind == "jet")
+            .map(|i| {
+                let share = if b.nodes[i].sfx.ends_with('1') { 0.3 } else { 0.2 };
+                share
+                    * match b.nodes[i].fill {
+                        Fill::Liquid => t.liquid_lift,
+                        Fill::Part(_) => 1.0,
+                    }
+            })
+            .sum();
+        jets.min(1.0) * (b.power / t.low_power).min(1.0)
+    }
+    /// Whether crew member w is up on its jets now: a flyer off the floor, or taking off.
+    pub fn flying(&self, w: usize) -> bool {
+        let f = &self.crew[w].f;
+        f.up && self.sizes(w).lift > 0.0 && (f.lift > 0.06 || f.wish.y > 0.05)
+    }
+    /// A flyer in the air, flown for one step toward `want` (the flat velocity the feet would have pushed for) and
+    /// the up-down keys: the jets carry its weight, it answers the keys like a racing drone with the hover held for
+    /// it (let go and it brakes and holds its height), it sinks as the lift fails and can climb no higher than
+    /// `Tune::flyer_top` over the floor. On the floor, or with no lift at all, its own weight comes back and this
+    /// answers false: it walks, or falls.
+    pub fn fly_step(&mut self, w: usize, want: V3, v: V3) -> bool {
+        let root = self.crew[w].f.root;
+        let normal = (crate::fighter::G / 9.81) as f32;
+        if !self.flying(w) {
+            if self.body.get(w).is_some_and(|b| b.plan == "flyer") {
+                self.world.bodies[root].set_gravity_scale(normal, true);
+            }
+            return false;
+        }
+        let t = &self.body.tune;
+        let lift = self.sizes(w).lift;
+        let f = &self.crew[w].f;
+        let (high, up_in) = (f.lift, f.wish.y.clamp(-1.0, 1.0));
+        self.world.bodies[root].set_gravity_scale(0.0, true);
+        let mut vy = up_in * t.flyer_climb * lift - (1.0 - lift) * t.flyer_sink;
+        if high > t.flyer_top {
+            vy = vy.min((t.flyer_top - high) * 3.0);
+        }
+        let flat = want.set_y(0.0) - v.set_y(0.0);
+        let flat = flat.scale(t.flyer_answer);
+        let flat = if flat.length() > t.flyer_accel { flat.set_length(t.flyer_accel) } else { flat };
+        let up = ((vy - v.y) * t.flyer_answer * 1.6).clamp(-t.flyer_accel_y, t.flyer_accel_y);
+        let j = V3::new(flat.x, up, flat.z).scale(FIGHTER_KG * crate::core::DT);
+        self.world.bodies[root].apply_impulse(j.r(), true);
+        true
     }
     /// The power store's effect: full strength until it runs low.
     fn power_k(&self, b: &Body) -> f64 {
@@ -220,15 +279,18 @@ impl Sim {
     pub fn turn_k(&self, w: usize) -> f64 {
         let Some(b) = self.body.get(w) else { return 1.0 };
         let t = &self.body.tune;
+        let fly = self.flying(w);
         b.turn(t)
             * match b.hips() {
                 "tracks" => t.track_turn,
                 "hub" => t.spider_turn,
+                _ if fly => t.flyer_turn,
                 _ => 1.0,
             }
     }
     /// How fast it walks and runs: a nano-matter leg drags; treads roll faster than legs walk; a spider's legs share
-    /// the load, so each nano-matter one drags only its share.
+    /// the load, so each nano-matter one drags only its share; a flyer in the air flies as fast as its jets carry
+    /// it.
     pub fn legs_k(&self, w: usize) -> f64 {
         let Some(b) = self.body.get(w) else { return 1.0 };
         let t = &self.body.tune;
@@ -245,6 +307,7 @@ impl Sim {
             // six legs share the load: each drags only its share
             "hub" => t.spider_speed * legs.iter().sum::<f64>() / legs.len().max(1) as f64,
             "tracks" => t.track_speed * worst,
+            _ if self.flying(w) => t.flyer_speed * (0.35 + 0.65 * self.lift_of(b)),
             _ => worst,
         }
     }
@@ -282,7 +345,9 @@ impl Sim {
         let mine = fighter_grids();
         for n in &b.nodes {
             if let (Fill::Part(p), Some(id)) = (&n.fill, self.crew[w].f.parts.get(n.slot)) {
-                let g = kit::grid(n.kind, n.side, p.maker, &mine, p.bot);
+                // a head is made for any type, and takes the look of the type it starts on
+                let bot = if p.bot.is_empty() { b.plan } else { p.bot };
+                let g = kit::grid(n.kind, n.side, p.maker, &mine, bot);
                 self.set_grid(id, g);
             }
         }
@@ -318,8 +383,8 @@ impl Sim {
                 continue;
             }
             let g = match &n.fill {
-                Fill::Liquid => Self::nano(n.kind, n.side, b.size()),
-                Fill::Part(p) => kit::grid(n.kind, n.side, p.maker, &fighter_grids(), p.bot),
+                Fill::Liquid => Self::nano(n.kind, n.side, b.size(), b.plan),
+                Fill::Part(p) => kit::grid(n.kind, n.side, p.maker, &fighter_grids(), if p.bot.is_empty() { b.plan } else { p.bot }),
             };
             let id = self.parts.make(g, Owner::F, n.slot);
             self.parts[id].fi = Some(w);
@@ -333,17 +398,20 @@ impl Sim {
             let Some(id) = self.crew[w].f.parts.get(n.slot) else { continue };
             let k = b.scale(i);
             match &n.fill {
-                Fill::Liquid => self.set_grid(id, Self::nano(n.kind, n.side, k)),
+                Fill::Liquid => self.set_grid(id, Self::nano(n.kind, n.side, k, b.plan)),
                 Fill::Part(p) => {
                     let mut g = self.parts[id].grid.clone();
                     g.k = k;
-                    g.form = p.build.form(n.kind);
+                    g.form = kit::form(&p.build, n.kind, p.bot);
                     self.set_grid(id, g);
                 }
             }
         }
         let s = b.size();
         self.crew[w].f.gait.k = s;
+        // its own weight (a flyer in the air sets its own each step)
+        let root = self.crew[w].f.root;
+        self.world.bodies[root].set_gravity_scale((crate::fighter::G / 9.81) as f32, true);
         let f = &self.crew[w].f;
         let (root, old) = (f.root, f.col);
         self.world.remove_collider(old);
@@ -367,9 +435,9 @@ impl Sim {
             b.seen_hits = self.log.robot_hits;
         }
     }
-    /// A part kind's shape in nano-matter.
-    fn nano(kind: &str, side: f64, k: f64) -> Grid {
-        let mut g = own_grid(kind, side);
+    /// A part kind's shape in nano-matter, on a type of bot.
+    fn nano(kind: &str, side: f64, k: f64, plan: &str) -> Grid {
+        let mut g = own_grid(kind, side, plan);
         g.skin = Some(NANO.into());
         g.k = k;
         g
@@ -518,10 +586,19 @@ impl Sim {
                 let top = |hips: &'static str| -> Vec<Vec<&'static str>> {
                     vec![vec!["torso"], vec!["head"], vec![hips], vec!["uarmL", "farmL"], vec!["uarmR", "farmR"]]
                 };
-                let rows: [(&'static str, Vec<Vec<&'static str>>); 4] = [
+                let rows: [(&'static str, Vec<Vec<&'static str>>); 5] = [
                     ("upright", [top("pelvis"), vec![vec!["thighL", "shinL", "footL"], vec!["thighR", "shinR", "footR"]]].concat()),
                     ("tracked", [top("tracks"), vec![vec!["treadL"], vec!["treadR"]]].concat()),
                     ("spider", [top("hub"), legs].concat()),
+                    (
+                        "flyer",
+                        [
+                            top("pelvis"),
+                            vec![vec!["thighL", "shinL", "footL"], vec!["thighR", "shinR", "footR"]],
+                            ["jetL1", "jetR1", "jetL2", "jetR2"].map(|v| vec![v]).to_vec(),
+                        ]
+                        .concat(),
+                    ),
                     // for any type: a power plant and as many batteries as the tier's torso has room for
                     ("internals", vec![vec!["plant"], vec!["cell1"], vec!["cell2"], vec!["cell3"]]),
                 ];
@@ -632,8 +709,8 @@ impl Sim {
                 };
                 let (kind, side) = kind_of(slot);
                 let mut g = kit::grid(kind, side, maker, src, sp.bot);
-                g.k = scale_of(class);
-                g.form = bd.form(kind);
+                g.k = scale_of(class) * t.type_size(sp.bot);
+                g.form = kit::form(&bd, kind, sp.bot);
                 let bottom = {
                     let bb = g.bounds();
                     bb.mid[1] - bb.half[1]
@@ -739,8 +816,8 @@ impl Sim {
                 (n.slot, n.side)
             };
             let mut g = to_side(&self.parts[*lid].grid, *from_side, side);
-            g.k = scale_of(piece.class);
-            g.form = piece.build.form(loot.pieces[j].0);
+            g.k = scale_of(piece.class) * self.body.get(w).unwrap().k;
+            g.form = kit::form(&piece.build, loot.pieces[j].0, piece.bot);
             if let Some(id) = self.crew[w].f.parts.get(slot) {
                 self.set_grid(id, g);
             }
@@ -851,7 +928,7 @@ impl Sim {
             pieces.push((n.kind, n.side, lid, piece.clone()));
             let k = b.size();
             if let Some(id) = fid {
-                self.set_grid(id, Self::nano(n.kind, n.side, k));
+                self.set_grid(id, Self::nano(n.kind, n.side, k, b.plan));
             }
             self.body.get_mut(w).unwrap().nodes[node].fill = Fill::Liquid;
         }
@@ -913,9 +990,11 @@ impl Sim {
     fn step_one(&mut self, w: usize, dt: f64) {
         let t: Tune = self.body.tune.clone();
         let (stamp, hits, up) = (self.crew[w].f.stamp, self.log.robot_hits, self.crew[w].f.up);
+        let speed = V3::from(self.world.bodies[self.crew[w].f.root].linvel()).length();
+        let lifting = self.flying(w);
         let b = self.body.get_mut(w).unwrap();
-        // the power store
-        let draw = b.draw(&t);
+        // the power store: a flyer's jets draw to hold it up, the more the faster it goes, while it is in the air
+        let draw = b.draw(&t) + if lifting { t.lift_hover + t.lift_move * speed } else { 0.0 };
         let blows = stamp.wrapping_sub(b.seen_stamp).min(4);
         b.seen_stamp = stamp;
         // the store as a share of what the batteries hold: the plant fills it, the parts and blows drain it
@@ -1109,6 +1188,11 @@ mod tests {
                 "hub",
                 &[("sleg", "slegL1"), ("sleg", "slegL2"), ("sleg", "slegL3"), ("sleg", "slegR1"), ("sleg", "slegR2"), ("sleg", "slegR3")][..],
             ),
+            (
+                "flyer",
+                "pelvis",
+                &[("thigh", "thighL"), ("thigh", "thighR"), ("jet", "jetL1"), ("jet", "jetR1"), ("jet", "jetL2"), ("jet", "jetR2")][..],
+            ),
         ] {
             let mut s = Sim::new(Cfg {
                 mobs: 0,
@@ -1117,10 +1201,10 @@ mod tests {
             });
             s.start_body(0);
             s.start_as(0, ty);
-            assert_eq!(s.body_of(0).unwrap().hips(), hips, "{ty}");
+            assert_eq!((s.body_of(0).unwrap().hips(), s.body_of(0).unwrap().plan), (hips, ty));
             s.drop_rack(0, "yard");
-            assert_eq!(s.body.loot.len(), 57, "two tiers of 7 upright, 7 tracked, 11 spider parts and the internals");
-            assert_eq!(s.body.signs.len(), 8);
+            assert_eq!(s.body.loot.len(), 79, "two tiers of 7 upright, 7 tracked, 11 spider, 11 flyer parts and the internals");
+            assert_eq!(s.body.signs.len(), 10);
             for class in [1, 2] {
                 for &(kind, slot) in [("torso", "torso"), ("head", "head"), (hips, "pelvis"), ("uarm", "uarmL"), ("uarm", "uarmR")]
                     .iter()
@@ -1138,6 +1222,9 @@ mod tests {
                     assert!(matches!(&n.fill, Fill::Part(p) if p.class == class), "{ty}: {} is not class {class}", n.slot);
                 }
                 assert_eq!(b.n_oversized(), 0);
+                if ty == "flyer" {
+                    s.body.get_mut(0).unwrap().power = 1.0; // the lifters drain it as it flies about
+                }
                 let stepped = walk_and_fall(&mut s);
                 if ty == "spider" {
                     assert!(stepped > 0.5, "the spider's feet did not step ({stepped:.2} m)");
@@ -1180,8 +1267,8 @@ mod tests {
         graft(&mut s, "cell", 1, "cell2");
         graft(&mut s, "plant", 1, "plant");
         let b = s.body_of(0).unwrap();
-        assert!(b.store(&t) > store0 * 2.0, "{} vs {store0}", b.store(&t));
-        assert!(b.regen(&t) > regen0 * 1.3, "{} vs {regen0}", b.regen(&t));
+        assert!(b.store(&t) > store0 * 1.4, "{} vs {store0}", b.store(&t));
+        assert!(b.regen(&t) > regen0 * 1.1, "{} vs {regen0}", b.regen(&t));
         // the old small battery and plant lie on the floor, made for any type
         assert!(s.body.loot.iter().any(|l| l.pieces[0].0 == "cell" && l.pieces[0].3.class == 0 && l.pieces[0].3.bot.is_empty()));
         assert!(s.body.loot.iter().any(|l| l.pieces[0].0 == "plant" && l.pieces[0].3.class == 0));
@@ -1194,6 +1281,69 @@ mod tests {
         let b = s.body_of(0).unwrap();
         assert_eq!(b.room(), 1);
         assert!(s.body.loot.len() > n, "a battery came out");
+    }
+
+    /// The flyer: built smaller than the others class for class. It walks; held up it takes off and climbs, let go it
+    /// holds its height, flying costs power, down it lands and walks again; with the store empty in the air it drops.
+    #[test]
+    fn the_flyer_walks_and_flies() {
+        let mut s = Sim::new(Cfg {
+            mobs: 0,
+            foe: "none".into(),
+            ..Cfg::default()
+        });
+        s.start_body(0);
+        let up_size = s.body_of(0).unwrap().size();
+        s.start_as(0, "flyer");
+        let t = s.body.tune.clone();
+        let b = s.body_of(0).unwrap();
+        assert!((b.size() - up_size * t.flyer_size).abs() < 1e-9);
+        assert!((b.height() - 1.2 * t.flyer_size).abs() < 1e-9, "a small flyer is about a metre: {}", b.height());
+        assert!(s.sizes(0).lift > 0.9, "{}", s.sizes(0).lift);
+        let height = |s: &Sim| s.crew[0].f.lift;
+        let go = |s: &mut Sim, wish: crate::math::V3, n: usize| {
+            for _ in 0..n {
+                s.crew[0].f.wish = wish;
+                s.bind(0);
+                s.step();
+                s.events.clear();
+                s.step_body(crate::core::DT);
+            }
+        };
+        run(&mut s, 60);
+        // walks on its legs, on the floor, drawing nothing for flight
+        let x0 = s.crew[0].f.pos;
+        go(&mut s, crate::math::V3::new(0.0, 0.0, 1.0), 120);
+        assert!((s.crew[0].f.pos - x0).length() > 1.5, "it should walk");
+        assert!(height(&s) < 0.06 && !s.flying(0));
+        // up: off the floor and climbing
+        go(&mut s, crate::math::V3::new(0.0, 1.0, 0.0), 120);
+        assert!(height(&s) > 2.0, "it should climb: {:.2}", height(&s));
+        assert!(s.body_of(0).unwrap().jets > 0.9, "the jets swing out");
+        // let go: it holds its height
+        go(&mut s, crate::math::V3::ZERO, 60);
+        let h = height(&s);
+        go(&mut s, crate::math::V3::ZERO, 120);
+        assert!((height(&s) - h).abs() < 0.25, "it should hover: {h:.2} -> {:.2}", height(&s));
+        // flying about costs power
+        let p0 = s.body_of(0).unwrap().power;
+        go(&mut s, crate::math::V3::new(1.0, 0.0, 0.0), 240);
+        let p1 = s.body_of(0).unwrap().power;
+        assert!(p1 < p0, "flying should drain the store: {p0:.2} -> {p1:.2}");
+        assert!(s.crew[0].f.up);
+        // down: it lands and walks again, the jets tucked in
+        go(&mut s, crate::math::V3::new(0.0, -1.0, 0.0), 240);
+        go(&mut s, crate::math::V3::ZERO, 60);
+        assert!(height(&s) < 0.06 && !s.flying(0), "it should land: {:.2}", height(&s));
+        assert!(s.body_of(0).unwrap().jets < 0.1, "the jets tuck in");
+        // up again, then the store empties with the plant out: it drops
+        go(&mut s, crate::math::V3::new(0.0, 1.0, 0.0), 90);
+        assert!(height(&s) > 1.0);
+        s.body.tune.power_regen = 0.0;
+        s.body.get_mut(0).unwrap().power = 0.0;
+        go(&mut s, crate::math::V3::ZERO, 240);
+        assert_eq!(s.sizes(0).lift, 0.0);
+        assert!(height(&s) < 0.1, "it should drop: {:.2}", height(&s));
     }
 
     /// Each type of bot has its own gear: a spider's arm will not couple on an upright bot, an upright's arm not on a

@@ -7,7 +7,8 @@ import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::view;
 
 struct Fire {
-    // 0: the blade's flame, 1: its wake, 2: a puff, 3: a fireball, 4: the arc of a killing cut
+    // 0: the blade's flame, 1: its wake, 2: a puff, 3: a fireball, 4: the arc of a killing cut, 5: a jet's flame,
+    // 6: smoke
     kind: u32,
     // how far through its life (puff, fireball, arc)
     k: f32,
@@ -105,6 +106,31 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let n = fbm(vp.xy * 2.6 + vp.z * 1.7 + fire_u.seed + t * 2.5);
         let f = 0.22 + face * 0.62 + (n - 0.5) * (0.45 + k * 0.5) - k * 0.8;
         c = fire(f);
+    } else if fire_u.kind == 5u {
+        // a jet's flame: u.y from the nozzle (0) out to the tip (1), u.x across. A short rounded bulb of fire, white
+        // at the nozzle, its end torn into flickering tongues; `pow` is the thrust
+        let along = u.y;
+        let across = abs(u.x - 0.5) * 2.0;
+        let s = fire_u.seed;
+        let n = fbm(vec2(u.x * 6.0 + s, along * 5.0 - t * 18.0));
+        let m = fbm(vec2(u.x * 11.0 - s, along * 9.0 - t * 26.0));
+        let width = sqrt(max(0.0, 1.0 - along * along)) * (0.8 + 0.2 * sin(along * 3.0)) * (0.75 + 0.35 * n);
+        var f = (1.0 - across / max(width, 0.05)) * (1.25 - along * 0.85) + (n - 0.5) * 0.55 + (m - 0.5) * 0.3;
+        f -= smoothstep(0.45, 1.0, along) * (1.0 - m) * 0.65;
+        c = fire(f * (0.65 + 0.45 * fire_u.pow));
+    } else if fire_u.kind == 6u {
+        // smoke, facing the camera: a soft ragged puff, warm and thin as it leaves the flame, then grey; k is how far
+        // through its life
+        let p = u * 2.0 - 1.0;
+        let r = length(p);
+        let n = fbm(p * 2.3 + vec2(fire_u.seed, fire_u.seed * 0.7 - t * 0.6));
+        let d = 1.0 - r * (0.8 + 0.55 * n);
+        if d <= 0.0 {
+            discard;
+        }
+        let a = smoothstep(0.0, 0.4, d) * smoothstep(0.0, 0.12, k) * (1.0 - k) * 0.6 * (0.7 + 0.6 * n);
+        let col = mix(vec3(0.6, 0.36, 0.24), vec3(0.2, 0.2, 0.22), smoothstep(0.0, 0.3, k)) * (0.65 + 0.45 * n);
+        c = vec4(col, a);
     } else {
         // the arc of a killing cut: a blade of fire swept across the plane, its head running ahead
         let head = k * 2.6;

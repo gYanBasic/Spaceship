@@ -22,7 +22,8 @@ use crate::voxels::linear;
 
 #[derive(ShaderType, Clone, Copy, Debug, Default)]
 pub struct FireU {
-    /// 0: the blade's flame, 1: its wake, 2: a puff, 3: a fireball, 4: the arc of a killing cut
+    /// 0: the blade's flame, 1: its wake, 2: a puff, 3: a fireball, 4: the arc of a killing cut, 5: a jet's flame,
+    /// 6: smoke
     pub kind: u32,
     pub k: f32,
     pub t: f32,

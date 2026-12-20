@@ -1,8 +1,12 @@
 //! The envoy's body as a tree of parts joined at couplings, growing from the core in the chest (design doc:
 //! Progression 2 "Size, shape and look", 5 "Fitting"; Technical "Bodies and animation").
 //!
-//! The tree is the body. Three types of bot, chosen at the start (`TYPES`): upright (a pelvis and two legs), tracked
-//! (a track base and two treads) and spider (a hub and six legs), each with a torso, head and two arms. Each type has
+//! The tree is the body. Four types of bot, chosen at the start (`TYPES`): upright (a pelvis and two legs), tracked
+//! (a track base and two treads), spider (a hub and six legs) and flyer (a slim, bug-like walker, thin in the arm and
+//! leg, a head covered in sensor lenses, and a small jet pack carrying four jump jets), each with a torso, head and two
+//! arms. The flyer is built smaller than the others (`Tune::flyer_size`). It walks with its jets tucked down, and takes
+//! off and really flies: up, down and about, the jets drawing power the whole time it is up, the more the faster it
+//! goes; as the store runs out it sinks, and empty it drops. Each type has
 //! its own gear: a part couples only where its own kind goes, on a bot of the type it was made for (`Piece::bot`).
 //! Only heads and the internals are made for any type.
 //!
@@ -106,6 +110,27 @@ pub struct Tune {
     /// on a spider hub: walking speed and turning, against two legs
     pub spider_speed: f64,
     pub spider_turn: f64,
+    /// the flyer is built this much smaller than the other types, class for class
+    pub flyer_size: f64,
+    /// a flyer: flying speed and turning, against two legs
+    pub flyer_speed: f64,
+    pub flyer_turn: f64,
+    /// a flyer's climb and drop (m/s), how fast it sinks with no lift, how high over the floor it can go (m)
+    pub flyer_climb: f64,
+    pub flyer_sink: f64,
+    pub flyer_top: f64,
+    /// how hard it speeds up and brakes in the air (m/s², flat and up-down), and how quickly it answers the keys
+    /// (lower drifts more, like a racing drone)
+    pub flyer_accel: f64,
+    pub flyer_accel_y: f64,
+    pub flyer_answer: f64,
+    /// how long the jets take to swing out for flight or tuck in when it lands (s)
+    pub jet_swing: f64,
+    /// the jets' power draw: to hover in place (all four), and more for each metre a second of speed
+    pub lift_hover: f64,
+    pub lift_move: f64,
+    /// how much a nano-matter jet lifts, against a real one
+    pub liquid_lift: f64,
 }
 
 /// A part's build: its shape and what that shape does, against the plain part of its kind and class.
@@ -140,6 +165,7 @@ impl Build {
         match kind {
             "foot" => [g, g.sqrt(), l],
             "tread" => [g, g.sqrt(), l],
+            "jet" => [g, l, g],
             "uarm" | "farm" | "thigh" | "shin" | "sleg" | "stip" => [g, l, g],
             _ => [g, 1.0, g],
         }
@@ -154,6 +180,7 @@ impl Default for Tune {
                 ("upright", vec!["farmR", "shinL"]),
                 ("tracked", vec!["farmR", "treadL"]),
                 ("spider", vec!["farmR", "stipL1", "slegR3"]),
+                ("flyer", vec!["farmR", "jetL2"]),
             ],
             liquid_strength: 0.5,
             own_strength: 1.0,
@@ -200,7 +227,27 @@ impl Default for Tune {
             track_turn: 0.65,
             spider_speed: 0.95,
             spider_turn: 1.3,
+            flyer_size: 0.85,
+            flyer_speed: 1.15,
+            flyer_turn: 1.4,
+            flyer_climb: 4.0,
+            flyer_sink: 2.5,
+            flyer_top: 6.0,
+            flyer_accel: 26.0,
+            flyer_accel_y: 30.0,
+            flyer_answer: 5.0,
+            jet_swing: 0.2,
+            lift_hover: 0.1,
+            lift_move: 0.04,
+            liquid_lift: 0.7,
         }
+    }
+}
+
+impl Tune {
+    /// How big a type of bot is built, against the class heights (1 but for the flyer).
+    pub fn type_size(&self, bot: &str) -> f64 {
+        if bot == "flyer" { self.flyer_size } else { 1.0 }
     }
 }
 
@@ -304,8 +351,7 @@ pub enum Job {
 /// One coupling and what is in it.
 #[derive(Clone, Debug)]
 pub struct Node {
-    /// the kind of part that couples here: torso, pelvis, hub, tracks, head, uarm, farm, thigh, shin, foot, sleg, stip,
-    /// tread
+    /// the kind of part that couples here (KINDS)
     pub kind: &'static str,
     /// which one of its kind on the parent: "", "L", "R", "L1".."R3" (a spider's legs, front to back)
     pub sfx: &'static str,
@@ -325,6 +371,8 @@ pub struct Node {
 pub struct Body {
     pub plan: &'static str,
     pub class: usize,
+    /// how big this type is built, against the class heights (Tune::type_size)
+    pub k: f64,
     pub nodes: Vec<Node>,
     /// the power store, 0..1
     pub power: f64,
@@ -339,6 +387,8 @@ pub struct Body {
     pub seen_hits: u32,
     /// the latest thing worth saying, and when
     pub note: Option<(String, f64)>,
+    /// a flyer's jets: 0 tucked in to walk, 1 swung out to fly
+    pub jets: f64,
     /// where each spider foot stands or is stepping to (posed by crate::plans)
     pub feet: Vec<(&'static str, Foot)>,
 }
@@ -424,20 +474,20 @@ impl Bodies {
 }
 
 /// Every part kind there is.
-pub const KINDS: [&str; 15] = [
-    "torso", "pelvis", "hub", "tracks", "head", "uarm", "farm", "thigh", "shin", "foot", "sleg", "stip", "tread",
+pub const KINDS: [&str; 16] = [
+    "torso", "pelvis", "hub", "tracks", "head", "uarm", "farm", "thigh", "shin", "foot", "sleg", "stip", "tread", "jet",
     "plant", "cell",
 ];
 
 /// The bot types, and the hips that make each.
-pub const TYPES: [(&str, &str); 3] = [("upright", "pelvis"), ("tracked", "tracks"), ("spider", "hub")];
+pub const TYPES: [(&str, &str); 4] = [("upright", "pelvis"), ("tracked", "tracks"), ("spider", "hub"), ("flyer", "pelvis")];
 
 /// Every pose slot any type has: the upright's thirteen (the fighter's parts as the JS named them), a spider's six
-/// legs of two segments, and two treads.
-pub const SLOTS: [&str; 32] = [
+/// legs of two segments, two treads, a flyer's four jets, and the internals.
+pub const SLOTS: [&str; 36] = [
     "pelvis", "torso", "head", "uarmL", "uarmR", "farmL", "farmR", "thighL", "thighR", "shinL", "shinR", "footL", "footR",
     "slegL1", "slegL2", "slegL3", "slegR1", "slegR2", "slegR3", "stipL1", "stipL2", "stipL3", "stipR1", "stipR2",
-    "stipR3", "treadL", "treadR", "plant", "cell1", "cell2", "cell3", "cell4",
+    "stipR3", "treadL", "treadR", "jetL1", "jetL2", "jetR1", "jetR2", "plant", "cell1", "cell2", "cell3", "cell4",
 ];
 
 /// What a part is called on screen.
@@ -447,6 +497,7 @@ pub fn what_of(kind: &str) -> &'static str {
         "pelvis" => "hips",
         "hub" => "spider hub",
         "tracks" => "track base",
+        "jet" => "jump jet",
         "head" => "head",
         "uarm" => "arm",
         "farm" => "forearm",
@@ -466,7 +517,7 @@ pub fn what_of(kind: &str) -> &'static str {
 pub fn job_of(kind: &str) -> Job {
     match kind {
         "uarm" | "farm" => Job::Arm,
-        "thigh" | "shin" | "foot" | "sleg" | "stip" | "tread" => Job::Leg,
+        "thigh" | "shin" | "foot" | "sleg" | "stip" | "tread" | "jet" => Job::Leg,
         "plant" | "cell" => Job::Inner,
         _ => Job::Core,
     }
@@ -507,11 +558,18 @@ pub struct Coupling {
 }
 
 /// The couplings a part of this kind carries, in this place (`sfx` is its own: an upper arm's forearm is on the
-/// same side), on a bot whose hips are `hips`.
-pub fn couplings(kind: &str, sfx: &'static str, hips: &'static str) -> Vec<Coupling> {
+/// same side), on a bot of this type (TYPES).
+pub fn couplings(kind: &str, sfx: &'static str, plan: &str) -> Vec<Coupling> {
     let c = |kind, sfx, x: f64, y: f64| Coupling { kind, sfx, at: [x, y] };
     let s = side_of(sfx);
+    let hips = TYPES.iter().find(|(n, _)| *n == plan).map_or("pelvis", |(_, h)| *h);
     match kind {
+        "torso" if plan == "flyer" => [
+            couplings("torso", sfx, "upright"),
+            // a flyer's jump jets, on the pack on its back: the upper pair, then the lower
+            vec![c("jet", "L1", 0.22, 1.72), c("jet", "R1", -0.22, 1.72), c("jet", "L2", 0.16, 1.5), c("jet", "R2", -0.16, 1.5)],
+        ]
+        .concat(),
         "torso" => vec![
             c("head", "", 0.0, 1.98),
             c(hips, "", 0.0, 1.02),
@@ -565,11 +623,12 @@ impl Body {
     /// and the type's hips on it, the hips' legs or treads on them. Every part the envoy's own, at the starting
     /// size, except the type's gaps.
     pub fn of_type(t: &Tune, ty: &str) -> Body {
-        let (ty, hips) = TYPES.iter().copied().find(|(n, _)| *n == ty).unwrap_or(TYPES[0]);
+        let (ty, _) = TYPES.iter().copied().find(|(n, _)| *n == ty).unwrap_or(TYPES[0]);
         let gaps = t.start_gaps.iter().find(|(n, _)| *n == ty).map_or(&[][..], |(_, g)| &g[..]);
         let mut b = Body {
             plan: ty,
             class: t.start_class,
+            k: t.type_size(ty),
             nodes: Vec::new(),
             power: 1.0,
             choosing: None,
@@ -578,6 +637,7 @@ impl Body {
             seen_stamp: 0,
             seen_hits: 0,
             note: None,
+            jets: 0.0,
             feet: Vec::new(),
         };
         let room = 1 + t.start_class;
@@ -590,7 +650,7 @@ impl Body {
                 Fill::Part(Piece::own(t, t.start_class).of(ty, kind))
             }
         };
-        b.grow(None, Coupling { kind: "torso", sfx: "", at: [0.0, 1.45] }, hips, &fill);
+        b.grow(None, Coupling { kind: "torso", sfx: "", at: [0.0, 1.45] }, ty, &fill);
         b
     }
     /// The upright bot (`of_type`).
@@ -599,7 +659,7 @@ impl Body {
     }
 
     /// Adds a node of this kind and, behind it, every coupling it carries, each filled as `fill` says by slot.
-    fn grow(&mut self, parent: Option<usize>, c: Coupling, hips: &'static str, fill: &dyn Fn(&str, &'static str) -> Fill) -> usize {
+    fn grow(&mut self, parent: Option<usize>, c: Coupling, plan: &'static str, fill: &dyn Fn(&str, &'static str) -> Fill) -> usize {
         let slot = slot_of(c.kind, c.sfx);
         self.nodes.push(Node {
             kind: c.kind,
@@ -612,8 +672,8 @@ impl Body {
             fill: fill(slot, c.kind),
         });
         let i = self.nodes.len() - 1;
-        for k in couplings(c.kind, c.sfx, hips) {
-            self.grow(Some(i), k, hips, fill);
+        for k in couplings(c.kind, c.sfx, plan) {
+            self.grow(Some(i), k, plan, fill);
         }
         i
     }
@@ -648,7 +708,11 @@ impl Body {
         self.slot("pelvis").map_or("pelvis", |i| self.nodes[i].kind)
     }
     pub fn size(&self) -> f64 {
-        scale_of(self.class)
+        scale_of(self.class) * self.k
+    }
+    /// The frame's height (m).
+    pub fn height(&self) -> f64 {
+        CLASS_H[self.class] * self.k
     }
     pub fn slot(&self, slot: &str) -> Option<usize> {
         self.nodes.iter().position(|n| n.slot == slot)
@@ -669,7 +733,7 @@ impl Body {
     }
     /// How big the node's part is drawn and posed, against a medium model.
     pub fn scale(&self, i: usize) -> f64 {
-        scale_of(self.class_at(i))
+        scale_of(self.class_at(i)) * self.k
     }
     /// Scale of the node in a pose slot (1 if the plan has no such slot).
     pub fn slot_scale(&self, slot: &str) -> f64 {

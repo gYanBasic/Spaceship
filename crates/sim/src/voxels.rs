@@ -61,18 +61,21 @@ pub mod MAT {
     pub const G_VIOLET: u8 = 44;
     pub const G_GLOW: u8 = 45;
     pub const G_JOINT: u8 = 46;
+    // the flyer's sensor lenses: violet-blue glass
+    pub const ION: u8 = 47;
 }
 
-/// How hard each material is to cut, by material index. 33 on are drawn only and never reach the simulation; the
+/// How hard each material is to cut, by material index. 33 to 46 are drawn only and never reach the simulation; the
 /// values are those of the materials they stand in for.
-pub const TOUGH: [f64; 47] = [
+pub const TOUGH: [f64; 48] = [
     0.0, 1.0, 1.0, 1.0, 1.0, 2.5, 0.5, 0.65, 0.5, 0.65, 0.3, 1.6, 4.0, 3.0, 1.0, 1.0, 0.8, 0.8, 0.8, 0.5, 4.0, 4.0, 4.0,
     4.0, 2.0, 4.0, 2.0, 4.0, 1.0, 1.0, 1.0, 1.0, 1.0, //
-    0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 1.6, 4.0, 1.6, 3.0, 3.0, 4.0, 1.6, 2.5,
+    0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 1.6, 4.0, 1.6, 3.0, 3.0, 4.0, 1.6, 2.5, //
+    0.5,
 ];
 
 /// Colour of each material, by index (0xRRGGBB).
-pub const COLOR: [u32; 47] = [
+pub const COLOR: [u32; 48] = [
     0x000000, 0xf3e9d2, 0xcdbf9f, 0x20222e, 0x343848, 0x59606b, 0x0f1016, 0x8d94a0, 0xf3e9d2, 0xb9bec6, 0xa593dc,
     0x463a78, 0x6f5fb0, 0xe2d6b8, 0x54478c, 0xc3b4ef, 0x8c4c35, 0x5e3328, 0x2b2422, 0xb9a27a, 0x8f9a96, 0x4b5553,
     0x6b7773, 0xb49360, 0xf0e6c6, 0xbfa048, 0x2b3534, 0x667a6c, 0xd9d3c5, 0x9f998c, 0x2a2d34, 0x4a4f58, 0xfff2d8,
@@ -80,6 +83,8 @@ pub const COLOR: [u32; 47] = [
     0x6e6558, 0x3a302b, 0x463a2c, 0xc8e04a, 0x141312, 0x8a8a7a,
     // 39: the giant, mature
     0x46435a, 0x605c78, 0x201f29, 0x8a8e9a, 0x555866, 0x6a56b8, 0xb8a0ff, 0x2c2b36,
+    // 47: the flyer's sensor lenses
+    0x8ea2ff,
 ];
 
 /// A cube a blade has pushed aside for a moment: still there, still holding, but not in the way, until `until`.

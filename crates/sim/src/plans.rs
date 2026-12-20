@@ -1,9 +1,11 @@
 //! Posing the parts the upright bot's pose does not know (crate::body grows them, crate::fighter poses the upright's
-//! thirteen and calls this after): a spider bot's six legs, a tracked bot's treads.
+//! thirteen and calls this after): a spider bot's six legs, a tracked bot's treads, a flyer's jump jets.
 //!
 //! The spider's feet keep their own places on the ground and step in two alternating sets of three, a set lifting
 //! only while the other stands. Whatever is in a leg (a spider's leg, a robot's arm) is posed at its own length. The
-//! treads ride flat on the ground under the hips.
+//! treads ride flat on the ground under the hips. A flyer's jump jets hang off the pack on its back: tucked in and
+//! pointing straight down while it walks, swung out in flight and angled back to push it where it flies, the nozzles
+//! glowing while they fire.
 use std::f64::consts::PI;
 
 use crate::body::Foot;
@@ -29,6 +31,14 @@ pub mod tune {
     pub const SPIDER_LEAD: f64 = 0.22;
     /// the treads: out from the middle line
     pub const TREAD_OUT: f64 = 0.3;
+    /// a flyer's jump jets, upper pair then lower: their mounts on the pack (out, up, back from the torso's
+    /// coupling); how far out from straight down they splay, tucked to walk and swung out to fly (rad)
+    pub const JET_MOUNT: [[f64; 3]; 2] = [[0.2, 0.62, -0.36], [0.15, 0.38, -0.36]];
+    pub const JET_TUCK: f64 = 0.05;
+    pub const JET_SPLAY: [f64; 2] = [0.45, 0.3];
+    /// in flight they swing their nozzles back to push it along: this much a metre a second, up to the most (rad)
+    pub const JET_LEAN: f64 = 0.09;
+    pub const JET_LEAN_MAX: f64 = 0.6;
 }
 
 /// Which of the two sets of three a spider leg steps with: front and back of one side with the middle of the other.
@@ -50,9 +60,17 @@ impl Sim {
             return;
         };
         let pp = self.parts[pid].p;
+        let torso = f.parts.get("torso").map(|t| (self.parts[t].p, self.parts[t].q));
+        let flying = self.flying(w);
+        let lift = self.sizes(w).lift;
+        let now = self.time;
         let vel = V3::from(self.world.bodies[f.root].linvel()).set_y(0.0);
         let (pos, ground, facing) = (f.pos, f.air, f.facing);
         let mut b = self.body.of[w].take().expect("a body");
+        // the jets swing out to fly and tuck in to walk
+        let swing_t = self.body.tune.jet_swing;
+        b.jets = crate::math::approach(b.jets, if flying { 1.0 } else { 0.0 }, DT / swing_t);
+        let mut hot: Vec<&'static str> = Vec::new();
         let bk = b.size();
         let hips = b.slot("pelvis");
         let hk = hips.map_or(bk, |i| b.len(i));
@@ -107,6 +125,23 @@ impl Sim {
                         set.push((b.nodes[c].slot, kmid, frame((kmid - kend).normalize(), dir)));
                     }
                 }
+                "jet" => {
+                    let Some((tp, tq)) = torso else { continue };
+                    let j = if n.sfx.ends_with('1') { 0 } else { 1 };
+                    let o = b.jets;
+                    let m = tune::JET_MOUNT[j];
+                    let root = tp + V3::new(s * m[0], m[1], m[2]).scale(bk).apply_quaternion(tq);
+                    // the nozzle's way: down, splayed out to its side, and back against where it flies
+                    let side = yaw_dir(facing + PI / 2.0).scale(s);
+                    let splay = tune::JET_TUCK + (tune::JET_SPLAY[j] - tune::JET_TUCK) * o;
+                    let lean = (vel.length() * tune::JET_LEAN).min(tune::JET_LEAN_MAX) * o;
+                    let back = if vel.length() > 0.05 { vel.normalize().scale(-1.0) } else { V3::ZERO };
+                    let down = (UP.scale(-1.0) + side.scale(splay.tan()) + back.scale(lean.tan())).normalize();
+                    set.push((n.slot, root, frame(down.scale(-1.0), yaw_dir(facing))));
+                    if flying && lift > 0.0 && matches!(n.fill, crate::body::Fill::Part(_)) {
+                        hot.push(n.slot);
+                    }
+                }
                 "tread" => {
                     let side = yaw_dir(facing + PI / 2.0).scale(s * tune::TREAD_OUT * hk);
                     set.push((n.slot, V3::new(pos.x, ground, pos.z) + side, yaw_q(facing)));
@@ -118,6 +153,18 @@ impl Sim {
         for (slot, p, q) in set {
             if let Some(id) = self.crew[w].f.parts.get(slot) {
                 self.parts[id].place(p, q);
+            }
+        }
+        // the jets that fire glow at the nozzle
+        for slot in hot {
+            if let Some(id) = self.crew[w].f.parts.get(slot) {
+                let g = &mut self.parts[id].grid;
+                let (nx, ny) = (g.nx, g.ny);
+                for i in 0..g.mat.len() {
+                    if g.mat[i] != 0 && (i / nx) % ny <= crate::kit::JET_HOT {
+                        g.heat[i] = now as f32;
+                    }
+                }
             }
         }
         let pace = vel.length() * 0.5;

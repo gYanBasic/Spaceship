@@ -1089,6 +1089,10 @@ fn steer(
     if g.sim.map.is_none() && !g.sim.deep && pos.length() > 22.0 && wish.dot(pos) > 0.0 {
         wish = V3::ZERO; // the arena's edge; in the ship the walls do this, the deep room and the hall have their own
     }
+    // a bot that can fly: Space held climbs (and takes off), C held drops (sim::graft::fly_step)
+    if g.sim.sizes(me).lift > 0.0 {
+        wish.y = down(KeyCode::Space, KeyCode::Space) - down(KeyCode::KeyC, KeyCode::KeyC);
+    }
     // the mouse points at the floor the fighter stands on
     let floor = 0.6 + f.gy;
     let ray = ray_now();

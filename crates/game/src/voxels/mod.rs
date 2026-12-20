@@ -61,7 +61,7 @@ pub enum Light {
 pub fn light_of(m: u8) -> Light {
     match m {
         MAT::SEAM => Light::Glow,
-        MAT::G_GLOW => Light::Lit,
+        MAT::G_GLOW | MAT::ION => Light::Lit,
         MAT::R_LIGHT => Light::Flick,
         MAT::LAMP | MAT::SCREEN | MAT::EYE | MAT::EYE_M => Light::Lamp,
         _ => Light::None,
