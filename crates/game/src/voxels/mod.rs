@@ -419,11 +419,14 @@ const WIDE: f32 = 0.47;
 /// only. `t`, `u` and `a` are the torso's, upper arm's and forearm's transforms as the simulation places them; side
 /// is 1 for the left arm, -1 for the right.
 pub fn bend_arm(t: &Transform, u: &mut Transform, a: &mut Transform, side: f32) {
-    let reach = UPPER + LOWER - 0.002;
-    let sh = SHOULDER as f32;
-    let near = t.rotation * Vec3::new(side * sh, 0.56, 0.0) + t.translation;
-    let out = t.rotation * Vec3::new(side * WIDE, 0.56, 0.0) + t.translation - near;
-    let hand0 = a.rotation * Vec3::new(0.0, -LOWER, 0.0) + a.translation;
+    // a body of another size class (sim::body) is drawn scaled: every length with it
+    let k = t.scale.x;
+    let (upper, lower, wide) = (UPPER * k, LOWER * k, WIDE * k);
+    let reach = upper + lower - 0.002;
+    let sh = SHOULDER as f32 * k;
+    let near = t.rotation * Vec3::new(side * sh, 0.56 * k, 0.0) + t.translation;
+    let out = t.rotation * Vec3::new(side * wide, 0.56 * k, 0.0) + t.translation - near;
+    let hand0 = a.rotation * Vec3::new(0.0, -lower, 0.0) + a.translation;
     // the nearest shoulder on the line from near to the joint that still reaches the hand: solve
     // |near + t out - hand| = reach
     let s0 = near - hand0;
@@ -443,9 +446,9 @@ pub fn bend_arm(t: &Transform, u: &mut Transform, a: &mut Transform, side: f32) 
     }
     let s = near + out * k;
     // the elbow: same lengths, bent the same way as before
-    let d = reach.min((LOWER - UPPER + 0.01).max(s.distance(hand0)));
-    let x = (UPPER * UPPER - LOWER * LOWER + d * d) / (2.0 * d);
-    let h = (UPPER * UPPER - x * x).max(0.0).sqrt();
+    let d = reach.min((lower - upper + 0.01).max(s.distance(hand0)));
+    let x = (upper * upper - lower * lower + d * d) / (2.0 * d);
+    let h = (upper * upper - x * x).max(0.0).sqrt();
     let hand = (hand0 - s).normalize();
     let mut v = a.translation - s;
     v -= hand * v.dot(hand);
@@ -466,10 +469,11 @@ pub fn bend_arm(t: &Transform, u: &mut Transform, a: &mut Transform, side: f32) 
 /// Is this arm still joined to this torso at the shoulder, and the forearm to it at the elbow (as the simulation places
 /// them)?
 pub fn joined(t: &Transform, u: &Transform, a: &Transform, side: f32) -> bool {
-    let j = t.rotation * Vec3::new(side * WIDE, 0.56, 0.0) + t.translation;
+    let k = t.scale.x;
+    let j = t.rotation * Vec3::new(side * WIDE * k, 0.56 * k, 0.0) + t.translation;
     if j.distance(u.translation) > 0.12 {
         return false;
     }
-    let j = u.rotation * Vec3::new(0.0, -UPPER, 0.0) + u.translation;
+    let j = u.rotation * Vec3::new(0.0, -UPPER * k, 0.0) + u.translation;
     j.distance(a.translation) < 0.12
 }

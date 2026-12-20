@@ -1214,11 +1214,13 @@ fn clock(
     g.speed = if still { 0.05 } else { c.scale };
 }
 
-/// The settings the page starts with (main.js PLAY): the ship, with a pack of small robots.
+/// The settings the page starts with (main.js PLAY): the ship, with a pack of small robots. The giant starts on
+/// "Nothing": it stands and does not attack until a button top right picks what it answers with.
 pub fn play_cfg() -> Cfg {
     Cfg {
         mobs: 6,
         map: "ship".into(),
+        foe: "none".into(),
         ..Cfg::default()
     }
 }

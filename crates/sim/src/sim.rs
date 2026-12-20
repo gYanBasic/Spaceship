@@ -337,6 +337,8 @@ pub struct Sim {
     pub map: Option<ShipMap>,
     pub systems: Option<Systems>,
     pub crew: Vec<Crew>,
+    /// part trees, loose parts and their tuning, for fighters that graft (crate::body, crate::graft)
+    pub body: crate::body::Bodies,
     /// the crew member this page plays
     pub me: usize,
     /// the bound crew member (JS this.F / this.S / this.who): see bind
@@ -379,6 +381,7 @@ impl Sim {
             map: None,
             systems: None,
             crew: Vec::new(),
+            body: crate::body::Bodies::default(),
             me: 0,
             who: 0,
             monster: Monster::default(),
@@ -1123,7 +1126,8 @@ impl Sim {
                         size: 0.0,
                     }
                 };
-                let amount = arms::harm_of(mode).unwrap_or(3.0) * if slam { force.sqrt() } else { 1.0 };
+                let light = if mode == "swing" && crate::fighter::crossing(&self.crew[w].f) { crate::fighter::cross::HARM } else { 1.0 };
+                let amount = arms::harm_of(mode).unwrap_or(3.0) * if slam { force.sqrt() } else { 1.0 } * light;
                 self.hurt(amount, how);
             }
         } // run through: a hole

@@ -59,6 +59,9 @@ pub struct Gait {
     pub going: bool,
     pub v: f64,
     pub feet: [Foot; 2],
+    /// the walker's size against the legs it was made with (1: as made). Stride, stance, reach, swing height and
+    /// the ankle's height scale with it; speeds and the toe's and heel's turns do not (crate::body).
+    pub k: f64,
 }
 
 impl Gait {
@@ -83,14 +86,15 @@ impl Gait {
             going: false,
             v: 0.0,
             feet: [foot(1.0), foot(-1.0)],
+            k: 1.0,
         };
         g.place(pos, yaw, legs.width, 0.0);
         g
     }
     pub fn home(&self, f: &Foot, pos: V3, yaw: f64, width: f64, split: f64) -> V3 {
         pos.set_y(self.floor)
-            .add_scaled(yaw_dir(yaw + PI / 2.0), f.s * width)
-            .add_scaled(yaw_dir(yaw), f.s * split)
+            .add_scaled(yaw_dir(yaw + PI / 2.0), f.s * width * self.k)
+            .add_scaled(yaw_dir(yaw), f.s * split * self.k)
     }
     /// Both feet set down at once (JS place(pos, yaw, width = legs.width, split = 0)).
     pub fn place(&mut self, pos: V3, yaw: f64, width: f64, split: f64) {
@@ -139,7 +143,7 @@ impl Gait {
         } else {
             yaw_dir(yaw)
         };
-        let s_len = (l.stride)(v);
+        let s_len = (l.stride)(v) * self.k;
         let b = (l.plant)(v);
         let along = dir.dot(yaw_dir(yaw));
         if !self.going && v > l.start {
@@ -172,6 +176,7 @@ impl Gait {
             );
             let going = self.going;
             let floor = self.floor;
+            let k = self.k;
             let f = &mut self.feet[i];
             let off = home.distance_to(if f.down { f.p } else { home });
             if u < b {
@@ -179,9 +184,9 @@ impl Gait {
             }
             if f.down
                 && (if going {
-                    (u >= b && !f.done) || off > l.reach
+                    (u >= b && !f.done) || off > l.reach * self.k
                 } else {
-                    other_down && off > l.loose
+                    other_down && off > l.loose * self.k
                 })
             {
                 f.down = false;
@@ -228,7 +233,7 @@ impl Gait {
             let arc = (PI * t.powf(0.85)).sin();
             let arc = arc + ((PI * t.powf(0.6)).sin() * 1.3 - arc) * r;
             f.p = f.from.lerp(to, e);
-            f.p.y = floor + arc * (l.lift)(if going { v } else { 0.0 });
+            f.p.y = floor + arc * (l.lift)(if going { v } else { 0.0 }) * k;
             f.yaw += wrap(yaw - f.yaw) * (dt * 14.0).min(1.0);
             let end = if going && along > 0.2 { -l.heel * go } else { 0.0 };
             f.pitch = f.off + (end - f.off) * soft(clamp(t * 1.3, 0.0, 1.0));
@@ -245,12 +250,13 @@ impl Gait {
     pub fn ankle(&self, f: &Foot) -> V3 {
         let mut a = f.p;
         let p = f.pitch;
-        let ll = if p > 0.0 { self.legs.ball } else { self.legs.back };
-        a.y += self.legs.sole * p.cos() + p.sin().abs() * ll;
+        let ll = self.k * if p > 0.0 { self.legs.ball } else { self.legs.back };
+        let sole = self.legs.sole * self.k;
+        a.y += sole * p.cos() + p.sin().abs() * ll;
         a.add_scaled(
             yaw_dir(f.yaw),
             if p > 0.0 {
-                ll * (1.0 - p.cos()) + self.legs.sole * p.sin()
+                ll * (1.0 - p.cos()) + sole * p.sin()
             } else {
                 0.0
             },

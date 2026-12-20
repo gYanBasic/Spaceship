@@ -1143,6 +1143,7 @@ impl Sim {
             let z = self.mobs.get(zid);
             (z.parts.get("pelvis"), z.root)
         };
+        let taken: Vec<String> = names.iter().map(|n| n.to_string()).collect();
         let src = pelvis
             .and_then(|p| self.parts[p].rb)
             .or_else(|| self.world.bodies.get(root).filter(|b| b.is_enabled()).map(|_| root));
@@ -1206,12 +1207,14 @@ impl Sim {
         }
         self.parts[out[0]].version += 1; // the cut end glows
         let p0 = self.parts[out[0]].p;
+        let ids = out.clone();
         self.mobs.corpses.push(Corpse {
             t: time,
             parts: out,
             sink: None,
             pp: None,
         });
+        self.loot_from_robot(&taken, &ids); // whole, it can be taken and grafted
         self.log
             .severed
             .push(format!("robot {}", k.strip_suffix(['L', 'R']).unwrap_or(k)));
@@ -1700,7 +1703,11 @@ impl Sim {
             (f.mode, f.stamp as i32, f.pos, f.aim_yaw)
         };
         let kind = if mode == "thrust" { "pierce" } else { "cut" };
-        let harm = harm_of(mode).unwrap_or(3.0);
+        // a stronger sword arm cuts deeper and shoves harder (1 without a part tree: crate::graft)
+        let arm = self.arm_power(w, -1.0);
+        // a light cut with sword and shield (fighter::cross) does less
+        let light = if mode == "swing" && crate::fighter::crossing(&self.crew[w].f) { crate::fighter::cross::HARM } else { 1.0 };
+        let harm = harm_of(mode).unwrap_or(3.0) * arm * light;
         for zid in self.mobs.live.clone() {
             let z = self.mobs.get(zid);
             if !z.alive || z.hit_by == stamp || z.pos.distance_to(fpos) > 3.6 {
@@ -1774,7 +1781,7 @@ impl Sim {
             if z.alive && !z.rag {
                 let root = z.root;
                 self.mob_set(zid, "recoil");
-                self.world.bodies[root].apply_impulse(dir.set_y(0.0).scale(ROBOT_KG * 1.6).r(), true);
+                self.world.bodies[root].apply_impulse(dir.set_y(0.0).scale(ROBOT_KG * 1.6 * arm.sqrt()).r(), true);
             }
         }
     }

@@ -123,6 +123,12 @@ pub struct Grid {
     pub skin: Option<String>,
     /// `g.s` in the JS: a grid's side or scale tag that mirror() carries over; the voxels agent fills in its meaning
     pub s: Option<f64>,
+    /// how much bigger or smaller than V these cubes are in the simulation (1: robot-sized). A body of another size
+    /// class (crate::body) keeps its parts' cubes but scales them; lx/ly/lz and bounds include it, the view draws it.
+    pub k: f64,
+    /// a further stretch along each axis on top of k (1, 1, 1: as modelled): a part of another build (crate::body)
+    /// is longer or thicker. lx/ly/lz and bounds include it, the view draws it.
+    pub form: [f64; 3],
 }
 
 impl Grid {
@@ -143,6 +149,8 @@ impl Grid {
             count: 0,
             skin: None,
             s: None,
+            k: 1.0,
+            form: [1.0; 3],
         }
     }
     #[inline]
@@ -196,13 +204,13 @@ impl Grid {
         self.mat[i] = m;
     }
     pub fn lx(&self, x: f64) -> f64 {
-        (x + 0.5 - self.ox) * V
+        (x + 0.5 - self.ox) * V * self.k * self.form[0]
     }
     pub fn ly(&self, y: f64) -> f64 {
-        (y + 0.5 - self.oy) * V
+        (y + 0.5 - self.oy) * V * self.k * self.form[1]
     }
     pub fn lz(&self, z: f64) -> f64 {
-        (z + 0.5 - self.oz) * V
+        (z + 0.5 - self.oz) * V * self.k * self.form[2]
     }
     /// Every solid cube, in storage order: (x, y, z, material, index).
     pub fn each(&self, mut f: impl FnMut(usize, usize, usize, u8, usize)) {
@@ -237,8 +245,8 @@ impl Grid {
         let mut half = [0.0; 3];
         let mut mid = [0.0; 3];
         for k in 0..3 {
-            half[k] = ((b[k] - a[k] + 1) as f64 * V) / 2.0;
-            mid[k] = ((a[k] + b[k] + 1) as f64 / 2.0 - o[k]) * V;
+            half[k] = ((b[k] - a[k] + 1) as f64 * V * self.k * self.form[k]) / 2.0;
+            mid[k] = ((a[k] + b[k] + 1) as f64 / 2.0 - o[k]) * V * self.k * self.form[k];
         }
         Bounds { half, mid }
     }
@@ -322,12 +330,16 @@ impl Grid {
             g.heat[gi] = self.heat[i];
         });
         g.skin = self.skin.clone();
+        g.k = self.k;
+        g.form = self.form;
         g
     }
     /// Move one component out into its own grid (same frame, so transforms carry over).
     pub fn extract(&mut self, label: &[i16], id: i16) -> Grid {
         let mut g = Grid::new(self.nx, self.ny, self.nz, self.ox, self.oy, self.oz);
         g.skin = self.skin.clone();
+        g.k = self.k;
+        g.form = self.form;
         for i in 0..label.len() {
             if label[i] == id {
                 g.mat[i] = self.mat[i];
@@ -446,6 +458,8 @@ pub fn make(
 pub fn mirror(g: &Grid) -> Grid {
     let mut r = Grid::new(g.nx, g.ny, g.nz, g.nx as f64 - g.ox, g.oy, g.oz);
     r.s = g.s;
+    r.k = g.k;
+    r.form = g.form;
     g.each(|x, y, z, m, _| r.set(g.nx - 1 - x, y, z, m));
     r
 }

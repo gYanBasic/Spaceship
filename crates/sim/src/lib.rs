@@ -22,9 +22,11 @@ pub mod sim;
 
 // The subsystems: each keeps its own state type and its own `impl Sim` block (see DESIGN.md for who owns which).
 pub mod arms;
+pub mod body;
 pub mod climb;
 pub mod conduits;
 pub mod fighter;
+pub mod graft;
 pub mod machines;
 pub mod charges;
 pub mod whip;

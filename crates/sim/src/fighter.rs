@@ -67,7 +67,51 @@ pub const GATHER: f64 = 0.1;
 pub const SLOW: f64 = 5.0;
 pub const FAST: f64 = 24.0;
 pub const BRAKE: f64 = 330.0;
+/// Sword and shield: the shield is in the way of a wide sweep, so the cuts are light ones across the front, high on
+/// one side to low on the other, each coming back the other way so they cross in front of the shield.
+pub mod cross {
+    /// how far round to one side the blade is drawn before a cut, and how far past the aim it follows through (rad)
+    pub const DRAW: f64 = 0.95;
+    pub const FOLLOW: f64 = 0.75;
+    /// the hand's height (m) where the cut crosses the aim, and how much it drops per radian of the cut: it comes
+    /// down from high on one side to low on the other; the blade's pitch the same way
+    pub const MID_H: f64 = 1.15;
+    pub const DROP_H: f64 = 1.0;
+    /// after the aim it drops more slowly, staying in the band where robots are
+    pub const DROP_AFTER: f64 = 0.3;
+    pub const DROP_PITCH: f64 = 0.6;
+    /// drawn up to, on either side: the hand's height and the blade's pitch; and how high above the shoulder (m)
+    /// the raised arm holds the hand
+    pub const HIGH_H: f64 = 2.2;
+    pub const HIGH_PITCH: f64 = 1.1;
+    pub const HIGH_UP: f64 = 0.72;
+    /// how much of the blade's direction follows the forearm through a cut (the wrist kept nearly straight)
+    pub const WRIST: f64 = 0.85;
+    /// blade speed (rad/s, before the sword's weight): sets off quicker than a full cut, tops out lower
+    pub const SLOW: f64 = 8.0;
+    pub const FAST: f64 = 17.0;
+    /// the draw is this much quicker than a full cut's
+    pub const QUICK: f64 = 0.85;
+    /// harm against a full cut's
+    pub const HARM: f64 = 0.75;
+    /// shoulder to sword hand through the cut (m; the arm is 1.07 long): nearly straight, the elbow open
+    pub const REACH: f64 = 1.05;
+    /// the arm straightens fully with this much room ahead (m), and stays bent with less than ROOM_MIN
+    pub const ROOM_MIN: f64 = 0.4;
+    pub const ROOM_FULL: f64 = 0.75;
+    /// where the shield is held through a cut: tucked in on the left, out of the blade's way
+    pub const SHIELD_YAW: f64 = 1.0;
+    pub const SHIELD_DIST: f64 = 0.52;
+}
+/// A cut with sword and shield (`cross`): flat strokes only, the shield whole.
+pub fn crossing(f: &Fighter) -> bool {
+    f.arm == "sword" && f.sh.broken <= 0.0 && !f.over
+}
 pub const SETTLE: f64 = 0.13;
+/// The thrust: how far forward of the body the hand goes at full stretch (beyond 0.5 m), and how far it comes in
+/// toward the middle line from the right hip, so the arm is driven straight out in front.
+pub const THRUST_REACH: f64 = 1.25;
+pub const THRUST_IN: f64 = 0.24;
 /// how much space a sword needs in front of the fighter to swing properly
 pub const ROOM: f64 = 1.35;
 
@@ -385,6 +429,18 @@ fn launch(f: &mut Fighter) {
     if f.over {
         go(f, "swing");
         f.arc = f.pitch + 0.42;
+        f.hum = false;
+        return;
+    }
+    if crossing(f) {
+        // across the front the short way, from the side it was drawn to, a little past the aim
+        let dir = -f.rest;
+        let arc = (wrap(f.aim_yaw + dir * cross::FOLLOW - f.phi) * dir).max(0.5);
+        go(f, "swing");
+        f.spent = false;
+        f.dir = dir;
+        f.arc = arc;
+        f.end = f.phi + dir * arc;
         f.hum = false;
         return;
     }
@@ -820,17 +876,28 @@ impl Sim {
             let f = self.f_mut();
             f.gd = f.gd.lerp(d, if f.mode == "beam" { 0.035 } else { 0.13 }).normalize();
             let gd = f.gd;
-            return Target {
+            let t = Target {
                 grip,
                 d: gd,
                 com: grip.add_scaled(gd, a.grip),
             };
+            return self.sized_target(self.who, t, -1.0);
         }
         let torso = self
             .f()
             .parts
             .get("torso")
             .map(|id| (self.parts[id].p, self.parts[id].q));
+        // a body of another size (crate::graft): everything here is worked out at full size, and sized_target shrinks
+        // it about the feet; so its torso is taken as it would stand at full size
+        let bk = self.sizes(self.who).body;
+        let torso = if bk == 1.0 {
+            torso
+        } else {
+            let f = self.f();
+            let foot = V3::new(f.pos.x, f.air, f.pos.z);
+            torso.map(|(tp, tq)| (foot + (tp - foot).scale(1.0 / bk), tq))
+        };
         let f = self.f_mut();
         let th = clamp(wrap(f.phi - f.facing) * 0.6 - 0.12, -1.25, 1.1);
         let mut grip = f.pos.add_scaled(
@@ -844,28 +911,44 @@ impl Sim {
         // through a cut the arm reaches out to its full length, at the same height, so the blade goes round wide;
         // close in, or winding up, the elbow stays bent
         let cutting = ["swing", "chop"].contains(&f.mode) || (f.mode == "recover" && f.struck && f.t < SETTLE);
-        let want = if cutting && a.hands == 1 {
-            clamp((f.room - 0.75) / 0.6, 0.0, 1.0)
+        // a light cut with sword and shield (cross) is made on a straight arm, close in too
+        let light = crossing(f);
+        let want = if (cutting || (light && f.mode == "windup")) && a.hands == 1 {
+            if light {
+                clamp((f.room - cross::ROOM_MIN) / (cross::ROOM_FULL - cross::ROOM_MIN), 0.0, 1.0)
+            } else {
+                clamp((f.room - 0.75) / 0.6, 0.0, 1.0)
+            }
         } else {
             0.0
         };
-        f.stretch += (want - f.stretch) * 0.2;
-        if let Some((tp, tq)) = torso
-            && f.stretch > 0.001
-        {
-            let sh = tp + V3::new(-0.47, 0.56, 0.0).apply_quaternion(tq); // the right shoulder
-            let dy = clamp(grip.y - sh.y, -0.9 * ARM, 0.9 * ARM);
+        f.stretch += (want - f.stretch) * if light { 0.35 } else { 0.2 };
+        let reach = if light { cross::REACH } else { ARM };
+        // out along the line from the right shoulder until the arm is `reach` long, by k
+        let push = |grip: V3, k: f64, lift: f64| -> V3 {
+            let Some((tp, tq)) = torso else { return grip };
+            if k <= 0.001 {
+                return grip;
+            }
+            let sh = tp + V3::new(-0.47, 0.56 + lift, 0.0).apply_quaternion(tq); // the right shoulder
+            let dy = clamp(grip.y - sh.y, -0.9 * reach, 0.9 * reach);
             let out = (grip - sh).set_y(0.0);
-            let far = (ARM * ARM - dy * dy).sqrt();
+            let far = (reach * reach - dy * dy).sqrt();
             if out.length() < far {
                 let full = sh.add_scaled(out.normalize(), far).set_y(grip.y);
-                grip = grip.lerp(full, f.stretch);
+                grip.lerp(full, k)
+            } else {
+                grip
             }
+        };
+        if !light {
+            grip = push(grip, f.stretch, 0.0);
         }
         // winding up, the arm goes up and out with the elbow open and the shoulder lifted, so the cut starts wide
         // and high: from the right, out by the right side, the blade cocked back behind; overhead, up over the right
         // shoulder. Gone again early in the swing, into the reach above
-        let wind = f.mode == "windup" && a.hands == 1 && (f.over || f.rest < 0.0);
+        let cross = crossing(f);
+        let wind = f.mode == "windup" && a.hands == 1 && (f.over || f.rest < 0.0 || cross);
         f.cock += ((if wind { 1.0 } else { 0.0 }) - f.cock) * if wind { 0.22 } else { 0.18 };
         if let Some((tp, tq)) = torso
             && f.cock > 0.001
@@ -873,6 +956,8 @@ impl Sim {
             let sh = tp + V3::new(-0.47, 0.56 + LIFT * f.cock, 0.0).apply_quaternion(tq);
             let (yaw, up) = if f.over {
                 (f.facing - 0.45, 0.72)
+            } else if cross {
+                (f.facing + f.rest * 0.85, cross::HIGH_UP) // up high at the front corner, either side: the shield is in the way of a draw round behind
             } else {
                 (f.facing - PI / 2.0 - 0.25, 0.42)
             };
@@ -880,6 +965,18 @@ impl Sim {
                 .add_scaled(yaw_dir(yaw), (RAISED * RAISED - up * up).sqrt())
                 .set_y(sh.y + up);
             grip = grip.lerp(high, f.cock);
+        }
+        if light {
+            // a light cut: whatever the blend between the raised arm and the cut, the arm stays straight, and the
+            // wrist nearly so: the blade carries on the line of the forearm
+            grip = push(grip, f.stretch, LIFT * f.cock);
+            if let Some((tp, tq)) = torso {
+                let sh = tp + V3::new(-0.47, 0.56 + LIFT * f.cock, 0.0).apply_quaternion(tq);
+                let along = grip - sh;
+                if along.length() > 0.3 {
+                    d = d.lerp(along.normalize(), cross::WRIST * f.stretch).normalize();
+                }
+            }
         }
         let jab = match f.mode {
             "draw" => -1.0,
@@ -892,8 +989,8 @@ impl Sim {
             let u = yaw_dir(f.aim_yaw);
             let mut g = f
                 .pos
-                .add_scaled(u, 0.5 + 0.95 * f.jab) // the point goes out at the arm's full length
-                .add_scaled(yaw_dir(f.aim_yaw - PI / 2.0), 0.3 - 0.12 * f.jab.max(0.0));
+                .add_scaled(u, 0.5 + THRUST_REACH * f.jab) // the point goes out at the arm's full length
+                .add_scaled(yaw_dir(f.aim_yaw - PI / 2.0), 0.3 - THRUST_IN * f.jab.max(0.0));
             let h = if f.jab_h != 0.0 { f.jab_h } else { 1.2 };
             g.y = clamp(h, 0.85, 1.45) + f.air - f.low * 0.3;
             grip = grip.lerp(g, f.jw);
@@ -923,11 +1020,12 @@ impl Sim {
                 )
                 .normalize();
         }
-        Target {
+        let t = Target {
             grip,
             d,
             com: grip.add_scaled(d, a.grip),
-        }
+        };
+        self.sized_target(self.who, t, -1.0) // a body of another size holds it lower and nearer, or reaches further
     }
 
     /// Looking ahead. Any limb: where will it cross a spot I can reach, and when?
@@ -1367,6 +1465,7 @@ impl Sim {
         }
 
         // --- feet: on the ground they can push, but only so hard. In the air there is nothing to push on.
+        let legs = self.legs_k(w); // a nano-matter leg drags (crate::graft)
         let f = &self.crew[w].f;
         let pace = match f.mode {
             "guard" => 1.0,
@@ -1385,7 +1484,7 @@ impl Sim {
         let mut want = f
             .wish
             .set_y(0.0)
-            .scale((RUN * pace * if f.plan == Some("shield") || f.block { 0.65 } else { 1.0 }) / (1.0 + 0.55 * f.held));
+            .scale((RUN * legs * pace * if f.plan == Some("shield") || f.block { 0.65 } else { 1.0 }) / (1.0 + 0.55 * f.held));
         let room = if f.mode == "windup" || f.mode == "swing" {
             self.room_ahead()
         } else {
@@ -1450,6 +1549,7 @@ impl Sim {
 
         // --- facing and gaze: look where you run, until there is something to fight
         let com = tt.and_then(|t| self.world.bodies.get(t.seg).map(|b| V3::from(b.center_of_mass())));
+        let tk = self.turn_k(w); // an oversized part turns the body slower (crate::graft)
         let f = &mut self.crew[w].f;
         let mut fy = f.aim_yaw;
         let mut look_at = f.aim.set_y(f.gy + 1.2);
@@ -1477,7 +1577,7 @@ impl Sim {
             fy = yaw_of(f.dash.unwrap_or(V3::ZERO));
         }
         f.look = f.look.lerp(look_at, if tt.is_some() { 0.22 } else { 0.08 });
-        f.face_v += (clamp(wrap(fy - f.facing) * 16.0, -13.0, 13.0) - f.face_v) * 0.16;
+        f.face_v += (clamp(wrap(fy - f.facing) * 16.0 * tk, -13.0 * tk, 13.0 * tk) - f.face_v) * 0.16;
         f.facing += f.face_v * DT;
         let kg = FIGHTER_KG
             * match f.mode {
@@ -1617,18 +1717,23 @@ impl Sim {
                 }
             }
             "windup" => {
-                let draw = DRAW * a.draw;
+                let quick = if crossing(f) { cross::QUICK } else { 1.0 };
+                let draw = DRAW * a.draw * quick;
                 let soon = f.t < draw;
                 f.spent = false;
                 let k = if soon { 21.0 } else { 9.0 };
-                if f.over {
+                if crossing(f) {
+                    // sword and shield: up and back to one side only, high, to cut down across the front
+                    let phi = f.aim_yaw + f.rest * cross::DRAW;
+                    ease_arm(f, phi, cross::HIGH_PITCH, cross::HIGH_H, k * 1.2);
+                } else if f.over {
                     let phi = f.aim_yaw;
                     ease_arm(f, phi, if soon { 2.2 } else { 2.35 }, 1.8, k);
                 } else {
                     let phi = f.aim_yaw + f.rest * if soon { 2.0 } else { 2.12 };
                     ease_arm(f, phi, 0.5, 1.55, k);
                 }
-                if f.t > draw + GATHER * a.gather {
+                if f.t > draw + GATHER * a.gather * quick {
                     launch(f);
                 }
             }
@@ -1732,6 +1837,42 @@ impl Sim {
                             self.emit("thud", ev!["p" => tip, "s" => 3.0, "air" => false]);
                         }
                         rest(&mut self.crew[w].f);
+                    }
+                    return;
+                }
+                if crossing(f) {
+                    // a light cut across the front, high to low, stopping short of the shield's side
+                    let left = ((f.end - f.phi) * f.dir).max(0.0);
+                    let done = clamp(1.0 - left / f.arc, 0.0, 1.0);
+                    f.w = approach(
+                        f.w,
+                        f.dir
+                            * k
+                            * (cross::SLOW + (cross::FAST - cross::SLOW) * (done * 1.6).min(1.0))
+                                .min((2.0 * BRAKE * left).sqrt())
+                                .max(1.5),
+                        520.0 * DT,
+                    );
+                    let hum = !f.hum && done > 0.2;
+                    if hum {
+                        f.hum = true;
+                    }
+                    f.phi += f.w * DT;
+                    // where the blade is against the aim: + still to come, - past it
+                    let s = left - cross::FOLLOW;
+                    let h = clamp(
+                        cross::MID_H + s * if s > 0.0 { cross::DROP_H } else { cross::DROP_AFTER },
+                        0.85,
+                        cross::HIGH_H,
+                    );
+                    let pitch = (1.15 - h).atan2(1.2) + s * cross::DROP_PITCH;
+                    f.pitch += (pitch - f.pitch) * 16.0 * DT;
+                    f.h += (h - f.h) * 14.0 * DT;
+                    if left < 0.03 || wrap(f.phi - f.facing) * f.dir > 1.4 || f.t > 0.45 {
+                        rest(f);
+                    }
+                    if hum {
+                        self.emit("swing", ev![]);
                     }
                     return;
                 }
@@ -2069,6 +2210,9 @@ impl Sim {
     pub fn move_shield(&mut self, dt: f64) {
         let held = self.blocking();
         let w = self.who;
+        // a body of another size carries it lower, and a longer shield arm further out (crate::graft)
+        let sz = self.sizes(w);
+        let (bk, ak) = (sz.body, sz.arm(0));
         let blade = self.blade_points();
         let f = &mut self.crew[w].f;
         let covered = f.threat.is_some() && f.sh.broken <= 0.0;
@@ -2101,6 +2245,11 @@ impl Sim {
             dist += (ahead.hypot(side) + 0.1 - dist) * c;
             h += (1.14 + 0.3 * a.max(0.0) - h) * c;
             k += 16.0 * c;
+        }
+        // a light cut (cross): the shield tucked in on the left, so the blade crosses in front of it
+        let cutting = ["windup", "swing"].contains(&f.mode) || (f.mode == "recover" && f.struck && f.t < SETTLE);
+        if !held && !ward && cutting && crossing(f) {
+            (yaw, dist, h, k) = (f.facing + cross::SHIELD_YAW, cross::SHIELD_DIST, 1.05, 16.0);
         }
         if f.sh.broken > 0.0 {
             (yaw, dist, h, k) = (f.facing + 1.75, 0.6, 0.9, 20.0);
@@ -2139,9 +2288,9 @@ impl Sim {
         };
         let n = yaw_dir(sh.yaw);
         sh.q = yaw_q(sh.yaw).multiply(turn_x(-0.1));
-        sh.p = f.pos.add_scaled(n, sh.dist);
-        sh.p.y = sh.h + f.air;
-        let at = V3::new(n.x * sh.dist, sh.h - STAND, n.z * sh.dist);
+        sh.p = f.pos.add_scaled(n, sh.dist * ak);
+        sh.p.y = sh.h * bk + f.air;
+        let at = V3::new(n.x * sh.dist * ak, sh.h * bk - STAND, n.z * sh.dist * ak);
         let (q, col) = (sh.q, sh.col);
         let hits = if f.mode == "dodge" || f.mode == "climb" || f.arm != "sword" {
             0
@@ -2197,17 +2346,19 @@ impl Sim {
             }
         } // a magnetic hand calls it back
         let weak = if self.crew[w].f.grip < 1.0 { 0.3 } else { 1.0 };
+        // the sword arm's strength: nano-matter pulls weakly, a bigger part hard (1 without a part tree)
+        let arm = self.arm_power(w, -1.0);
         let force = limit(
-            ((tgt.com - p).scale(1500.0 * weak * weak) + (tv - v).scale(72.0 * weak)).scale(mass),
-            4200.0 * weak,
+            ((tgt.com - p).scale(1500.0 * weak * weak * arm) + (tv - v).scale(72.0 * weak * arm.sqrt())).scale(mass),
+            4200.0 * weak * arm,
         );
         let mut e = d.cross(tgt.d);
         if d.dot(tgt.d) < 0.0 {
             e = e.normalize();
         }
         let tq = limit(
-            (e.scale(1500.0 * weak * weak) + (tw - wv).scale(72.0 * weak)).scale(inertia),
-            900.0 * weak,
+            (e.scale(1500.0 * weak * weak * arm) + (tw - wv).scale(72.0 * weak * arm.sqrt())).scale(inertia),
+            900.0 * weak * arm,
         );
         {
             let b = &mut self.world.bodies[rb];
@@ -2489,6 +2640,9 @@ impl Sim {
         let (sp, sq) = (self.crew[w].s.p, self.crew[w].s.q);
         let time = self.time;
         let vel = V3::from(self.world.bodies[self.crew[w].f.root].linvel()).set_y(0.0);
+        // the body's size and each segment's (all 1 without a part tree: crate::graft)
+        let sz = self.sizes(w);
+        let bk = sz.body;
         let f = &mut self.crew[w].f;
         let a = arms::arm(f.arm);
         let fwd = yaw_dir(f.facing);
@@ -2513,6 +2667,7 @@ impl Sim {
         }) - f.dive)
             * 0.12;
         lean = lean.add_scaled(fwd, f.dive);
+        lean = lean.add_scaled(left, sz.lean); // pulled toward an oversized part
         let load = match f.mode {
             "windup" => -1.0,
             "swing" => 1.15,
@@ -2532,7 +2687,7 @@ impl Sim {
         let tw = clamp(
             match f.mode {
                 "draw" => -0.75,
-                "thrust" => 0.8,
+                "thrust" => 1.0, // the sword shoulder driven forward behind the point
                 _ if a.hip => -0.35,
                 _ if f.sh.up => wrap(f.sh.yaw - f.facing) * 0.5 - 0.25,
                 _ => {
@@ -2574,9 +2729,9 @@ impl Sim {
             for ft in f.gait.feet.iter_mut() {
                 let mut tuck = f
                     .pos
-                    .add_scaled(left, ft.s * 0.2)
-                    .add_scaled(fwd, if ft.s > 0.0 { 0.34 } else { -0.5 });
-                tuck.y = f.air + if ft.s > 0.0 { 0.42 } else { 0.24 };
+                    .add_scaled(left, ft.s * 0.2 * bk)
+                    .add_scaled(fwd, bk * if ft.s > 0.0 { 0.34 } else { -0.5 });
+                tuck.y = f.air + bk * if ft.s > 0.0 { 0.42 } else { 0.24 };
                 ft.p = ft.p.lerp(tuck, 0.2);
                 ft.p.y = f.gy.max(ft.p.y);
                 ft.yaw = f.facing;
@@ -2606,19 +2761,24 @@ impl Sim {
         let reach = legs.dot(fwd);
         let mid = (gt.feet[0].p + gt.feet[1].p).scale(0.5);
         let mut hip = if flying || gt.going {
-            f.pos.add_scaled(fwd, 0.14 * run) // a runner's hips ride ahead of the push
+            f.pos.add_scaled(fwd, 0.14 * run * bk) // a runner's hips ride ahead of the push
         } else {
             f.pos.lerp(mid, 0.25)
         }; // running: lowest over the planted foot, floating between steps
-        hip.y = 1.1 + f.air
-            - f.low
+        // the hips ride as high as the shorter leg allows; an uneven body lurches over its heavy side each step
+        let leg = sz.leg(0).min(sz.leg(1));
+        let lurch = sz.limp * bk * (gt.side() * sz.heavy.signum()).max(0.0) * gt.go();
+        // (in the same order as before, so a fighter without a part tree is posed exactly as it was)
+        hip.y = 1.1 * leg + f.air
+            - f.low * bk
             - (if flying {
                 0.0
             } else if gt.going {
                 gt.mid() * (0.055 - 0.015 * run)
             } else {
                 (legs.length() * 0.12).min(0.14)
-            })
+            }) * bk
+            - lurch
             + (time * 2.4).sin() * 0.008;
         let twist = if flying {
             0.0
@@ -2633,9 +2793,9 @@ impl Sim {
         let tq = frame(tilt, yaw_dir(f.facing + f.tw + twist * 0.8));
         let mut set: Vec<(String, V3, Q4)> = Vec::with_capacity(13);
         set.push(("pelvis".into(), hip, pq));
-        let waist = hip.add_scaled(tilt, 0.16);
+        let waist = hip.add_scaled(tilt, 0.16 * bk);
         set.push(("torso".into(), waist, tq));
-        let neck = waist.add_scaled(tilt, 0.71);
+        let neck = waist.add_scaled(tilt, 0.71 * bk);
         let look = f.look - neck;
         let ly = clamp(wrap(yaw_of(look) - f.facing - f.tw), -1.3, 1.3);
         let lp = clamp(look.y.atan2(look.x.hypot(look.z)), -0.5, 0.35);
@@ -2647,8 +2807,8 @@ impl Sim {
         for (si, s) in [(0usize, 1.0f64), (1, -1.0)] {
             let n = if s > 0.0 { "L" } else { "R" };
             let lift = if s < 0.0 { LIFT * f.cock } else { 0.0 }; // the sword shoulder, up with a raised arm
-            let sh = waist + V3::new(s * 0.47, 0.56 + lift, 0.0).apply_quaternion(tq);
-            let idle = sh + V3::new(s * 0.15, -0.7, 0.35).apply_quaternion(tq);
+            let sh = waist + V3::new(s * 0.47, 0.56 + lift, 0.0).scale(bk).apply_quaternion(tq);
+            let idle = sh + V3::new(s * 0.15, -0.7, 0.35).scale(sz.arm(si)).apply_quaternion(tq);
             let hand = if s > 0.0 && both && held {
                 sp.add_scaled(sd, a.front)
             } else if s > 0.0 && both {
@@ -2664,8 +2824,8 @@ impl Sim {
             let (kmid, kend) = knee(
                 sh,
                 hand,
-                0.47,
-                0.6,
+                0.47 * sz.uarm[si],
+                0.6 * sz.farm[si],
                 V3::new(s * (0.9 - 0.75 * run), -0.7 - 0.3 * run, -0.5 - 0.6 * run).apply_quaternion(tq), // a runner's elbows go back
                 Some(&mut mem.knee),
             );
@@ -2683,9 +2843,18 @@ impl Sim {
             set.push((format!("uarm{n}"), sh, u));
             set.push((format!("farm{n}"), kmid, fq));
             let ft = &f.gait.feet[si];
-            let hj = hip + V3::new(s * 0.15, -0.06, 0.0).apply_quaternion(pq);
+            // a longer leg's hip sits a little higher: the pelvis tilts over an uneven pair
+            let up = (sz.leg(si) - leg) * 0.4;
+            let hj = hip + V3::new(s * 0.15 * bk, -0.06 * bk + up, 0.0).apply_quaternion(pq);
             let ank = f.gait.ankle(ft);
-            let (lmid, lend) = knee(hj, ank, 0.47, 0.5, fwd.add_scaled(left, s * 0.25), None);
+            let (lmid, lend) = knee(
+                hj,
+                ank,
+                0.47 * sz.thigh[si],
+                0.5 * sz.shin[si],
+                fwd.add_scaled(left, s * 0.25),
+                None,
+            );
             set.push((format!("thigh{n}"), hj, frame((hj - lmid).normalize(), fwd)));
             set.push((format!("shin{n}"), lmid, frame((lmid - lend).normalize(), fwd)));
             set.push((format!("foot{n}"), lend, yaw_q(ft.yaw).multiply(turn_x(ft.pitch))));
@@ -2760,6 +2929,113 @@ mod tests {
             });
         }
         assert!(struck, "the second fighter never struck");
+    }
+
+    /// The thrust drives the sword hand straight out in front: at full stretch it is well ahead of the chest and
+    /// near the middle line, not out by the right hip.
+    #[test]
+    fn the_thrust_reaches_out_in_front() {
+        use crate::math::{V3, yaw_dir};
+        let mut sim = Sim::new(Cfg {
+            mobs: 0,
+            foe: "none".into(),
+            ..Cfg::default()
+        });
+        let north = V3::new(0.0, 0.0, -1.0);
+        let (mut ahead, mut side) = (0.0f64, 0.0);
+        for k in 0..240 {
+            let p = sim.f().pos;
+            sim.steer(V3::ZERO, p.add_scaled(north, 4.0), false, false, None, None);
+            if k == 120 {
+                sim.use_skill("thrust");
+            }
+            sim.step();
+            sim.events.clear();
+            let f = sim.f();
+            if f.mode != "thrust" {
+                continue;
+            }
+            let Some(farm) = f.parts.get("farmR") else { continue };
+            // the hand: the far end of the forearm
+            let fp = &sim.parts[farm];
+            let hand = fp.p + V3::new(0.0, -0.6, 0.0).apply_quaternion(fp.q);
+            let torso = sim.parts[f.parts.get("torso").unwrap()].p;
+            let fwd = yaw_dir(f.facing);
+            let right = yaw_dir(f.facing - std::f64::consts::FRAC_PI_2);
+            let d = hand - torso;
+            if d.dot(fwd) > ahead {
+                ahead = d.dot(fwd);
+                side = d.dot(right);
+            }
+        }
+        assert!(ahead > 0.75, "the hand only reached {ahead:.2} m ahead");
+        assert!(side < 0.35, "the hand stayed {side:.2} m out to the right");
+    }
+
+    /// A cut with sword and shield is made on a nearly straight arm: through the swing the hand is most of the
+    /// arm's length from the shoulder (the elbow open), not tucked in. The same for the small grafting body with
+    /// its weak nano-matter forearm.
+    #[test]
+    fn the_cut_straightens_the_arm() {
+        for small in [false, true] {
+            cut_on_a_straight_arm(small);
+        }
+    }
+    fn cut_on_a_straight_arm(small: bool) {
+        use crate::math::V3;
+        let mut sim = Sim::new(Cfg {
+            mobs: 0,
+            foe: "none".into(),
+            ..Cfg::default()
+        });
+        if small {
+            sim.start_body(0);
+        }
+        let north = V3::new(0.0, 0.0, -1.0);
+        let mut open: Vec<f64> = Vec::new();
+        let (mut bend, mut raised) = (Vec::new(), Vec::new());
+        for k in 0..600 {
+            let p = sim.f().pos;
+            sim.steer(V3::ZERO, p.add_scaled(north, 4.0), false, false, None, None);
+            if k == 120 || k == 300 {
+                sim.use_skill("attack");
+            }
+            sim.step();
+            sim.events.clear();
+            let f = sim.f();
+            if !["windup", "swing"].contains(&f.mode) {
+                continue;
+            }
+            let tag = if f.mode == "swing" { 1.0 } else { 0.0 };
+            // the arm's own length (a body of another size: crate::graft)
+            let sz = sim.sizes(0);
+            let (ul, fl) = (0.47 * sz.uarm[1], 0.6 * sz.farm[1]);
+            let sh = sim.parts[f.parts.get("uarmR").unwrap()].p;
+            let fp = &sim.parts[f.parts.get("farmR").unwrap()];
+            let hand = fp.p + V3::new(0.0, -fl, 0.0).apply_quaternion(fp.q);
+            let o = hand.distance_to(sh) / (ul + fl);
+            if tag > 0.0 && f.t >= 0.06 {
+                open.push(o);
+                // the wrist: the blade against the line of the forearm (degrees)
+                let fore = V3::new(0.0, -1.0, 0.0).apply_quaternion(fp.q);
+                let blade = V3::new(0.0, 0.0, 1.0).apply_quaternion(sim.crew[0].s.q);
+                bend.push(fore.dot(blade).clamp(-1.0, 1.0).acos().to_degrees());
+            }
+            if tag == 0.0 {
+                // how high above the shoulder the hand is raised, against the body's size
+                raised.push((hand.y - sh.y) / sz.body);
+            }
+        }
+        assert!(!open.is_empty(), "no cut");
+        let mean = open.iter().sum::<f64>() / open.len() as f64;
+        // 0.89 of the arm's length is an elbow at 125 degrees; 0.97 about 155
+        let low = open.iter().copied().fold(1.0, f64::min);
+        let wrist = bend.iter().sum::<f64>() / bend.len() as f64;
+        let top = raised.iter().copied().fold(-9.0, f64::max);
+        eprintln!("small {small}: arm {mean:.2} (least {low:.2}), wrist bent {wrist:.0} deg, hand raised {top:.2} m over the shoulder");
+        assert!(wrist < 25.0, "small {small}: the wrist bends {wrist:.0} degrees through the cut");
+        assert!(top > 0.4, "small {small}: the sword is only raised {top:.2} m over the shoulder");
+        assert!(mean > 0.94 && low > 0.7, "small {small}: the elbow stays bent: mean {mean:.2}, least {low:.2}");
     }
 
     /// The sword hand never goes into the shield: standing in guard (the blade on either side), cutting across both

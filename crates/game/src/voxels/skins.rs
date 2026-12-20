@@ -551,7 +551,8 @@ pub fn shape<'a>(look: Look, g: &'a Grid, owner: &str, role: &str, start: usize)
     if look != Look::Mature {
         return Cow::Borrowed(g);
     }
-    if owner == "F" {
+    // a fighter part with a skin of its own (a grafted robot part, or nano-matter) is drawn by that skin below
+    if owner == "F" && g.skin.is_none() {
         return if g.count != start {
             Cow::Borrowed(g)
         } else {

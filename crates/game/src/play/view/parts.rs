@@ -151,6 +151,11 @@ pub fn sync(
         {
             t.translation = p.p;
             t.rotation = p.q;
+            // a part of another size class (sim::body) keeps its cubes, scaled
+            if let Ok((d, _)) = q.get(e) {
+                let (k, f) = (d.raw.k as f32, d.raw.form);
+                t.scale = Vec3::new(k * f[0] as f32, k * f[1] as f32, k * f[2] as f32); // and a build's stretch
+            }
         }
     }
     if look != Look::Mature {
@@ -172,6 +177,10 @@ pub fn sync(
                 continue;
             };
             if check && !joined(&tt, &uu, &aa, side) {
+                continue;
+            }
+            // an arm of another size than its torso (an oversized part) is drawn as the simulation poses it
+            if (uu.scale - tt.scale).abs().max_element() > 1e-3 || (aa.scale - tt.scale).abs().max_element() > 1e-3 {
                 continue;
             }
             bend_arm(&tt, &mut uu, &mut aa, side);
@@ -225,17 +234,18 @@ pub fn eyes(
         *vis = Visibility::Inherited;
         let alert = c.alert;
         t.rotation = h.rotation;
+        let k = h.scale.x; // a head of another size class (sim::body)
         if fine {
             // the finer head: a narrow sensor line across the visor, a little wider when it notices something
-            t.scale = Vec3::new(if alert { 0.12 } else { 0.09 }, if alert { 0.02 } else { 0.014 }, 0.02);
-            t.translation = h.rotation * Vec3::new(0.0, 0.235, 0.122) + h.translation;
+            t.scale = Vec3::new(if alert { 0.12 } else { 0.09 }, if alert { 0.02 } else { 0.014 }, 0.02) * k;
+            t.translation = h.rotation * Vec3::new(0.0, 0.235, 0.122) * k + h.translation;
         } else {
             t.scale = Vec3::new(
                 v * if alert { 3.2 } else { 1.1 },
                 v * if alert { 0.75 } else { 0.5 },
                 v * 0.5,
-            );
-            t.translation = h.rotation * Vec3::new(0.0, v * 3.5, v * 2.85) + h.translation;
+            ) * k;
+            t.translation = h.rotation * Vec3::new(0.0, v * 3.5, v * 2.85) * k + h.translation;
         }
     }
     for n in seen.crew.len()..eyes.fighters.len() {
