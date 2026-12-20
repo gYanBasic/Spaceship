@@ -1,5 +1,7 @@
-// Build concepts/board.html: one numbered card per concept with its picture and materials.
-//   node concepts/board.mjs
+// Build a board: one numbered card per concept with its picture and materials.
+//   node concepts/board.mjs [--set <set>]
+// A set in folders (engineering/storage/r07-ground: script concepts/<set>.mjs) gets its board inside its own
+// folder, out/<set>/board.html; a flat set (eng, ship) gets concepts/board-<set>.html.
 import { writeFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -7,10 +9,14 @@ import { section } from './concepts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const setName = process.argv.includes('--set') ? process.argv[process.argv.indexOf('--set') + 1] : null;
-const { concepts } = await import(setName ? `./${setName}.mjs` : './concepts.mjs');
-const sub = setName ? `out/${setName}` : 'out';
-const title = setName === 'eng' ? 'Engineering pilot' : 'Ship technology concepts';
-const have = new Set(await readdir(path.join(here, sub)).catch(() => []));
+const mod = await import(setName ? `./${setName}.mjs` : './concepts.mjs');
+const { concepts } = mod;
+const nested = !!setName?.includes('/');
+const dir = path.join(here, 'out', setName ?? 'tech');
+const sub = nested ? '.' : `out/${setName ?? 'tech'}`;
+const title = mod.title ?? (nested ? setName.split('/').join(' / ') : setName === 'eng' ? 'Engineering pilot' : 'Ship technology concepts');
+const about = mod.about ?? 'Each technology in its place in the ship, from the game camera, with the materials it is made of.';
+const have = new Set(await readdir(dir).catch(() => []));
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const list = (h, xs) => `<div class="tier"><b>${h}</b><ul>${xs.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
 
@@ -23,13 +29,14 @@ const cards = concepts.map((c, i) => {
     <h2><span class="n">#${n}</span> ${esc(c.title)}</h2>
     <p class="place">${esc(c.place)}</p>
     <p class="sect"><b>${esc(section(c.id, c.section).name)}</b>: ${esc(section(c.id, c.section).look)}</p>
-    <div class="mats">${list('Original', c.materials.original)}${list('Robots added', c.materials.adapted)}${list('Decay', c.materials.decay)}</div>
+    ${c.materials ? `<div class="mats">${list('Original', c.materials.original)}${list('Robots added', c.materials.adapted)}${list('Decay', c.materials.decay)}</div>` : `<p class="place">${esc(c.brief)}</p>`}
     <div class="vote"><button data-v="keep">Keep</button><button data-v="drop">Drop</button><input placeholder="note"></div>
   </div>
 </section>`;
 }).join('\n');
 
-await writeFile(path.join(here, setName ? `board-${setName}.html` : 'board.html'), `<!DOCTYPE html>
+const boardFile = nested ? path.join(dir, 'board.html') : path.join(here, setName ? `board-${setName}.html` : 'board.html');
+await writeFile(boardFile, `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>${title}</title>
 <style>
 :root { color-scheme: dark; --bg:#16161b; --card:#202028; --line:#33333d; --text:#e6e4ee; --dim:#9a98a8; --keep:#5fbf7f; --drop:#d06060; }
@@ -50,11 +57,11 @@ main { display:grid; grid-template-columns:repeat(auto-fill, minmax(560px, 1fr))
 .vote input { flex:1; padding:6px 10px; border-radius:6px; border:1px solid var(--line); background:#1a1a20; color:var(--text); }
 footer { padding:0 32px 40px; } textarea { width:100%; height:120px; background:#1a1a20; color:var(--text); border:1px solid var(--line); border-radius:6px; }
 </style></head><body>
-<header><h1>${title}</h1><p>Each technology in its place in the ship, from the game camera, with the materials it is made of. Mark each Keep or Drop and add a note; the summary at the bottom collects your marks to paste back.</p></header>
+<header><h1>${esc(title)}</h1><p>${esc(about)} Mark each Keep or Drop and add a note; the summary at the bottom collects your marks to paste back.</p></header>
 <main>
 ${cards}
 </main>
-<footer><b>Your marks</b><textarea id="out" readonly></textarea></footer>
+<footer><b>Your marks</b> <button id="copy" style="margin-left:10px;padding:6px 14px;border-radius:6px;border:1px solid var(--line);background:#2a2a33;color:var(--text);cursor:pointer">Copy all marks</button><textarea id="out" readonly></textarea></footer>
 <script>
 const KEY = 'voxelclash-concepts${setName ? '-' + setName : ''}';
 const st = JSON.parse(localStorage.getItem(KEY) || '{}');
@@ -74,6 +81,7 @@ for (const c of cards) {
   };
 }
 sync();
+document.getElementById('copy').onclick = async (e) => { const t = document.getElementById('out'); try { await navigator.clipboard.writeText(t.value); } catch { t.select(); document.execCommand('copy'); } e.target.textContent = 'Copied'; setTimeout(() => e.target.textContent = 'Copy all marks', 1500); };
 </script></body></html>
 `);
-console.log(`board.html: ${concepts.length} cards, ${concepts.filter((c, i) => have.has(`${String(i + 1).padStart(2, '0')}-${c.id}.png`)).length} with pictures`);
+console.log(`${path.relative(here, boardFile)}: ${concepts.length} cards, ${concepts.filter((c, i) => have.has(`${String(i + 1).padStart(2, '0')}-${c.id}.png`)).length} with pictures`);

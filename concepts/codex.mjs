@@ -15,8 +15,10 @@ const gen = path.join(os.homedir(), '.codex', 'generated_images');
 const args = process.argv.slice(2);
 const setName = args.includes('--set') ? args[args.indexOf('--set') + 1] : null;
 const ids = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--set');
-const { concepts } = await import(setName ? `./${setName}.mjs` : './concepts.mjs');
-const out = path.join(here, 'out', ...(setName ? [setName] : []));
+const mod = await import(setName ? `./${setName}.mjs` : './concepts.mjs');
+const { concepts } = mod;
+const promptOf = mod.prompt ?? prompt;
+const out = path.join(here, 'out', setName ?? 'tech');
 const force = args.includes('--force');
 
 async function codexExe() {
@@ -57,7 +59,7 @@ async function make(c, n) {
   const name = `${String(n).padStart(2, '0')}-${c.id}`;
   const png = path.join(out, `${name}.png`);
   if (!force) { try { await access(png); console.log(`skip ${name} (exists)`); return true; } catch {} }
-  const brief = prompt(c);
+  const brief = promptOf(c);
   const text = `$imagegen Generate exactly ONE image from the brief below: landscape 3:2 (1536x1024), high quality. The first attached picture is the reference for the robots' design only.
 Save the generated PNG as ${path.relative(here, png).replace(/\\/g, '/')} in the current directory. Do not write code, do not edit any other file, and do not generate more than one image.
 
