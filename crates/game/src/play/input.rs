@@ -175,7 +175,7 @@ impl Plugin for InputPlugin {
 // ---------------------------------------------------------------- what the keys and buttons do
 
 /// The weapons in key order (main.js `guns`, KIT order).
-pub const GUNS: [&str; 4] = ["sword", "mallet", "gun", "mines"];
+pub const GUNS: [&str; 5] = ["sword", "mallet", "gun", "mines", "whip"];
 
 /// The weapon of the crew member this window plays.
 pub fn arm_of(game: &Game) -> &'static str {
@@ -456,7 +456,7 @@ fn keys(
         if hit(KeyCode::KeyF) {
             stroke(g, &mut story);
         }
-        for (i, k) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4]
+        for (i, k) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5]
             .into_iter()
             .enumerate()
         {
@@ -547,7 +547,7 @@ fn keys_net(
         if hit(KeyCode::KeyF) {
             net::stroke(input, live, story);
         }
-        for (i, k) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4]
+        for (i, k) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5]
             .into_iter()
             .enumerate()
         {
@@ -748,6 +748,7 @@ fn steer_net(
     mut wish: V3,
     ray: Option<(Vec3, Vec3)>,
     key_e: bool,
+    key_q: bool,
     pointer: &mut Pointer,
     input: &mut NetInput,
     lit: &mut Lit,
@@ -799,7 +800,8 @@ fn steer_net(
         pointer.lock = None;
         pointer.at = None;
     }
-    let gun = f.arm == "gun";
+    // the gun and the whip aim at the exact point under the cursor
+    let gun = f.arm == "gun" || f.arm == "whip";
     let t = pointer.lock.or(pointer.hover);
     let on = if gun { pointer.hover } else { t };
     pointer.marked = t.and_then(part).map(|p| match p.z {
@@ -823,6 +825,7 @@ fn steer_net(
         rmb: pointer.rmb,
         lmb: pointer.lmb,
         held,
+        q: key_q,
     };
     lit.bash = held;
 }
@@ -930,6 +933,7 @@ fn script(
         rmb: false,
         lmb: (now * 10.0) as u64 % 9 < 1,
         held: false,
+        q: false,
     };
     if now >= s.next {
         s.next = now + 0.7;
@@ -1076,7 +1080,8 @@ fn steer(
     };
     if let (Some(sh), Some(mut input)) = (shared.as_deref(), input) {
         let key_e = down(KeyCode::KeyE, KeyCode::KeyE) > 0.0;
-        steer_net(&sh.mirror, wish, ray_now(), key_e, &mut pointer, &mut input, &mut lit);
+        let key_q = down(KeyCode::KeyQ, KeyCode::KeyQ) > 0.0;
+        steer_net(&sh.mirror, wish, ray_now(), key_e, key_q, &mut pointer, &mut input, &mut lit);
         return;
     }
     let f = &g.sim.crew[me].f;
@@ -1129,7 +1134,7 @@ fn steer(
     }
     let arm = sim.crew[me].f.arm;
     let t = pointer.lock.or(pointer.hover);
-    let on = if arm == "gun" { pointer.hover } else { t };
+    let on = if arm == "gun" || arm == "whip" { pointer.hover } else { t };
     pointer.marked = t.map(|p| match sim.parts[p].z {
         Some(z) => Marked::Robot(z),
         None => Marked::Giant,
@@ -1151,6 +1156,7 @@ fn steer(
         rmb: pointer.rmb,
         lmb: pointer.lmb,
         held,
+        q: down(KeyCode::KeyQ, KeyCode::KeyQ) > 0.0,
     };
     lit.bash = held;
 }
@@ -1176,6 +1182,11 @@ fn clock(
         match e.kind {
             "meet" => c.freeze = 0.06,
             "zdie" => c.freeze = c.freeze.max(0.035),
+            // the whip's tip biting: a short hold on the impact
+            "crack" => c.freeze = c.freeze.max(0.055),
+            "yank" => c.freeze = c.freeze.max(0.04),
+            // the pinch's coil firing: the heaviest hold of all
+            "pinch" => c.freeze = c.freeze.max(0.09),
             "finish" => {
                 c.freeze = 0.16;
                 c.after = 1.1;

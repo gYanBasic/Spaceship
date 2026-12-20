@@ -107,6 +107,9 @@ pub mod cross {
 pub fn crossing(f: &Fighter) -> bool {
     f.arm == "sword" && f.sh.broken <= 0.0 && !f.over
 }
+/// How fast a hammer's sweep sets off (rad/s, before its weight is taken into account): it comes round out of the
+/// draw without stopping, faster than a sword's SLOW.
+pub const HAMMER_START: f64 = 11.0;
 pub const SETTLE: f64 = 0.13;
 /// The thrust: how far forward of the body the hand goes at full stretch (beyond 0.5 m), and how far it comes in
 /// toward the middle line from the right hip, so the arm is driven straight out in front.
@@ -394,6 +397,15 @@ fn go(f: &mut Fighter, mode: &'static str) {
     if ["swing", "chop", "thrust", "leap", "bash"].contains(&mode) {
         f.stamp += 1;
     }
+}
+/// Draws a weapon arm back to `side` radians round from where the body faces, without wrapping: it goes round that
+/// side however the body turns meanwhile, never the short way through the front.
+fn draw_back(f: &mut Fighter, side: f64, pitch: f64, h: f64, k: f64) {
+    let rel = wrap(f.phi - f.facing);
+    f.w = clamp((side - rel) * k, -19.0, 19.0);
+    f.phi += f.w * DT;
+    f.pitch += (pitch - f.pitch) * (k * DT).min(1.0);
+    f.h += (h - f.h) * (k * DT).min(1.0);
 }
 /// Turns the sword arm toward a yaw, pitch and height, at rate k (the `ease` of stepMoves).
 fn ease_arm(f: &mut Fighter, phi: f64, pitch: f64, h: f64, k: f64) {
@@ -733,6 +745,13 @@ impl Sim {
         if f.arm == "mines" && skill == "bash" {
             return self.detonate();
         }
+        // the whip lashes and grabs by itself (whips.rs): no swing of the body to wait for
+        if f.arm == "whip" && (skill == "attack" || skill == "grab") {
+            if f.up {
+                self.whip_use(skill);
+            }
+            return;
+        }
         let Some(&skill) = SKILLS.iter().find(|&&s| s == skill) else {
             return;
         };
@@ -850,6 +869,9 @@ impl Sim {
         let a = arms::arm(self.f().arm);
         if self.f().climb.now.is_some() {
             return self.back_mount(a.grip); // both hands climb
+        }
+        if self.f().arm == "whip" {
+            return self.whip_target(); // wound up over the shoulder and thrown (whips.rs)
         }
         if a.hip && !self.blocking() {
             // held at the hip, muzzle on whatever is being aimed at
@@ -1004,21 +1026,22 @@ impl Sim {
         }
         let c = f.carry * (1.0 - f.jw);
         if c > 0.001 {
-            // running free: low by the right hip, swinging a little with the arm (a sword arm runs steadier), the
-            // blade trailing back and a little up, out of the body's outline
+            // running free: carried in front, ready, bobbing a little with the stride. A sword out ahead of the
+            // body, blade up and forward; a two-handed weapon across the chest, its head up by the left shoulder
             let (fwd, right, sw) = (yaw_dir(f.facing), yaw_dir(f.facing - PI / 2.0), swing(f) * (1.0 - f.jw));
+            let two = a.hands > 1;
             let run = f
                 .pos
-                .add_scaled(right, 0.5)
-                .add_scaled(fwd, 0.25 + 0.15 * sw)
-                .set_y(1.02 + f.air + 0.08 * sw.max(0.0));
+                .add_scaled(right, if two { 0.16 } else { 0.24 })
+                .add_scaled(fwd, 0.42 + 0.05 * sw)
+                .set_y(if two { 0.95 } else { 1.08 } + f.air + 0.04 * sw.max(0.0));
             grip = grip.lerp(run, c);
-            d = d
-                .lerp(
-                    fwd.scale(-0.9).add_scaled(UP, 0.4).add_scaled(right, 0.25).normalize(),
-                    c,
-                )
-                .normalize();
+            let carry = if two {
+                UP.scale(0.65).add_scaled(fwd, 0.5).add_scaled(right, -0.5)
+            } else {
+                UP.scale(0.7).add_scaled(fwd, 0.68).add_scaled(right, -0.12)
+            };
+            d = d.lerp(carry.normalize(), c).normalize();
         }
         let t = Target {
             grip,
@@ -1722,13 +1745,26 @@ impl Sim {
                 let soon = f.t < draw;
                 f.spent = false;
                 let k = if soon { 21.0 } else { 9.0 };
+                // the hammer is never held still at the top: it keeps creeping further back, slower and slower,
+                // until the blow sets off, so it slows, turns and comes round in one motion
+                let u = clamp(f.t / (draw + GATHER * a.gather), 0.0, 1.0);
                 if crossing(f) {
                     // sword and shield: up and back to one side only, high, to cut down across the front
                     let phi = f.aim_yaw + f.rest * cross::DRAW;
                     ease_arm(f, phi, cross::HIGH_PITCH, cross::HIGH_H, k * 1.2);
+                } else if f.over && f.arm == "mallet" {
+                    // the hammer goes right back over the shoulder, high, its head hanging behind
+                    let phi = f.aim_yaw;
+                    ease_arm(f, phi, 2.45 + 0.45 * u, 1.95, 14.0);
                 } else if f.over {
                     let phi = f.aim_yaw;
                     ease_arm(f, phi, if soon { 2.2 } else { 2.35 }, 1.8, k);
+                } else if f.arm == "mallet" {
+                    // the hammer is drawn right round behind, for a long heavy arc
+                    // round the body's own side, measured from the body, so it never swings through the front
+                    // while the body turns to the aim
+                    let side = f.rest * (2.0 + 0.6 * u) + clamp(wrap(f.aim_yaw - f.facing), -0.5, 0.5);
+                    draw_back(f, side, 0.45, 1.5, 14.0);
                 } else {
                     let phi = f.aim_yaw + f.rest * if soon { 2.0 } else { 2.12 };
                     ease_arm(f, phi, 0.5, 1.55, k);
@@ -1821,7 +1857,8 @@ impl Sim {
                     );
                     f.pitch += f.w * DT;
                     f.phi += wrap(f.aim_yaw - f.phi) * 10.0 * DT;
-                    f.h += ((if done > 0.25 { 0.8 } else { 1.75 }) - f.h) * 10.0 * DT;
+                    let low = if f.arm == "mallet" { 0.6 } else { 0.8 }; // the hammer is driven down into the deck
+                    f.h += ((if done > 0.25 { low } else { 1.75 }) - f.h) * 10.0 * DT;
                     let hum = !f.hum && done > 0.22;
                     if hum {
                         f.hum = true;
@@ -1880,11 +1917,13 @@ impl Sim {
                 let p = (1.15 - f.h).atan2(1.2) + clamp(before, -0.8, 1.5) * 0.42;
                 let left = (before + 1.6).max(0.0);
                 let done = clamp(1.0 - left / f.arc, 0.0, 1.0);
+                // the hammer comes out of its long draw already moving, the weight thrown behind it
+                let slow = if f.arm == "mallet" { HAMMER_START } else { SLOW };
                 f.w = approach(
                     f.w,
                     f.dir
                         * k
-                        * (SLOW + (FAST - SLOW) * (done * 1.45).min(1.0).powf(1.3))
+                        * (slow + (FAST - slow) * (done * 1.45).min(1.0).powf(1.3))
                             .min((2.0 * BRAKE * left).sqrt())
                             .max(1.5),
                     520.0 * DT,
@@ -2639,6 +2678,8 @@ impl Sim {
         }
         let (sp, sq) = (self.crew[w].s.p, self.crew[w].s.q);
         let time = self.time;
+        // the whip's swing: back with the wind-up, through with the throw
+        let lash = if self.crew[w].f.arm == "whip" { self.whip_body(w) } else { None };
         let vel = V3::from(self.world.bodies[self.crew[w].f.root].linvel()).set_y(0.0);
         // the body's size and each segment's (all 1 without a part tree: crate::graft)
         let sz = self.sizes(w);
@@ -2676,8 +2717,43 @@ impl Sim {
             "recover" if f.struck && f.t < SETTLE + 0.06 => 0.9,
             _ => 0.0,
         };
-        f.weight += (load - f.weight) * if f.mode == "swing" { 0.11 } else { 0.08 };
-        lean = lean.add_scaled(fwd, f.weight * if f.over { 0.36 } else { 0.3 });
+        let load = match lash {
+            Some((cock, strike)) => -0.9 * cock + 1.1 * strike,
+            None => load,
+        };
+        // the hammer: further back on the load, and the whole body down through the smash
+        let hammer = f.arm == "mallet" && ["windup", "swing", "charge", "recover"].contains(&f.mode);
+        let load = if hammer {
+            match f.mode {
+                "windup" | "charge" => -1.3,
+                "swing" => 1.5,
+                "recover" if f.struck && f.t < SETTLE + 0.1 => 1.3,
+                _ => load,
+            }
+        } else {
+            load
+        };
+        f.weight += (load - f.weight)
+            * if lash.is_some_and(|(_, s)| s > 0.0) {
+                0.2
+            } else if f.mode == "swing" {
+                0.11
+            } else {
+                0.08
+            };
+        lean = lean.add_scaled(
+            fwd,
+            f.weight
+                * if lash.is_some() {
+                    0.45 // the whip is thrown with the whole back
+                } else if hammer {
+                    0.5
+                } else if f.over {
+                    0.36
+                } else {
+                    0.3
+                },
+        );
         let tilt0 = if f.tilt != 0.0 { f.tilt } else { 0.62 };
         f.tilt = tilt0 + ((if f.mode == "leap" { 1.1 } else { 0.62 }) - tilt0) * 0.08;
         lean = limit(lean, f.tilt);
@@ -2688,6 +2764,11 @@ impl Sim {
             match f.mode {
                 "draw" => -0.75,
                 "thrust" => 1.0, // the sword shoulder driven forward behind the point
+                // the whip: the right shoulder back as it winds up, then round through the throw
+                _ if lash.is_some() => {
+                    let (cock, strike) = lash.unwrap_or_default();
+                    -0.35 - 0.85 * cock + 0.95 * strike
+                }
                 _ if a.hip => -0.35,
                 _ if f.sh.up => wrap(f.sh.yaw - f.facing) * 0.5 - 0.25,
                 _ => {
@@ -2704,8 +2785,14 @@ impl Sim {
             -1.1,
             1.1,
         );
+        // the hammer: the shoulders coiled further round on the load, and unwound hard through the blow
+        let tw = if hammer && !f.over {
+            clamp(tw * 1.35, -1.4, 1.4)
+        } else {
+            tw
+        };
         let tw = tw * (1.0 - run); // running square, only the stride's own counter-turn
-        f.tw += (tw - f.tw) * 0.2;
+        f.tw += (tw - f.tw) * if lash.is_some() { 0.35 } else { 0.2 };
         let guard = f.mode == "guard";
         let low = match f.mode {
             "crouch" => 0.34,
@@ -2723,7 +2810,20 @@ impl Sim {
             "raise" => 0.1,
             _ => (if f.sh.up { 0.16 } else { 0.05 }) + (pace * 0.02).min(0.14) * (1.0 - run) - 0.06 * run,
         };
-        f.low += (low - f.low) * 0.12;
+        // the whip: up a little on the load, then down into the throw
+        let low = low + lash.map_or(0.0, |(cock, strike)| 0.12 * strike - 0.03 * cock);
+        // the hammer: up tall to load it, then a deep squat as it lands
+        let low = if hammer {
+            match f.mode {
+                "windup" | "charge" => 0.02,
+                "swing" => if f.over { 0.36 } else { 0.26 },
+                "recover" if f.struck && f.t < SETTLE + 0.1 => if f.over { 0.4 } else { 0.28 },
+                _ => low,
+            }
+        } else {
+            low
+        };
+        f.low += (low - f.low) * if lash.is_some() { 0.2 } else { 0.12 };
         let mut landed = [false; 2];
         if flying {
             for ft in f.gait.feet.iter_mut() {
@@ -2780,6 +2880,14 @@ impl Sim {
             }) * bk
             - lurch
             + (time * 2.4).sin() * 0.008;
+        // the whip: the weight goes back onto the rear foot as it loads, and forward over the front one as it throws
+        if let Some((cock, strike)) = lash {
+            hip = hip.add_scaled(fwd, 0.14 * strike - 0.1 * cock);
+        }
+        if hammer {
+            // back over the rear foot to load it, forward over the front one through the smash
+            hip = hip.add_scaled(fwd, 0.6 * f.weight.clamp(-1.3, 1.5) / 1.5 * 0.25);
+        }
         let twist = if flying {
             0.0
         } else {
@@ -2809,7 +2917,16 @@ impl Sim {
             let lift = if s < 0.0 { LIFT * f.cock } else { 0.0 }; // the sword shoulder, up with a raised arm
             let sh = waist + V3::new(s * 0.47, 0.56 + lift, 0.0).scale(bk).apply_quaternion(tq);
             let idle = sh + V3::new(s * 0.15, -0.7, 0.35).scale(sz.arm(si)).apply_quaternion(tq);
-            let hand = if s > 0.0 && both && held {
+            // the whip: the free hand points at what is aimed at as it loads, and pulls back to the hip as it throws
+            let whip_hand = |base: V3| match lash {
+                Some((cock, strike)) if s > 0.0 => {
+                    let point = sh.add_scaled(fwd, 0.6).add_scaled(left, -0.12).add_scaled(UP, -0.08);
+                    let back = waist.add_scaled(left, 0.34).add_scaled(fwd, -0.18).add_scaled(UP, 0.1);
+                    base.lerp(point, cock).lerp(back, strike)
+                }
+                _ => base,
+            };
+            let hand = whip_hand(if s > 0.0 && both && held {
                 sp.add_scaled(sd, a.front)
             } else if s > 0.0 && both {
                 idle
@@ -2819,7 +2936,7 @@ impl Sim {
                 sp.add_scaled(sd, -a.grip - 0.02)
             } else {
                 idle
-            };
+            });
             let mem = &mut f.limbs[si];
             let (kmid, kend) = knee(
                 sh,

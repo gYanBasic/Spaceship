@@ -63,6 +63,7 @@ pub fn run() -> Result<(), String> {
                     rmb: false,
                     lmb: k % 90 < 4,
                     held: false,
+                    q: false,
                 },
                 &ids,
             );

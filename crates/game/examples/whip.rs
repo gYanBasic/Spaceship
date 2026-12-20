@@ -5,8 +5,8 @@
 //!   cargo run -p game --example whip --release
 //!       WASD move, mouse aim (what is under the cursor is what is aimed at), left click strike, Q grab (hold it to
 //!       keep hold and drag what is held to where you aim, sawing a dummy; let go to let go, throwing it; a tap
-//!       snaps it towards you), 1-4 kits (standard, long reel, thin filament, heavy
-//!       tip), C side camera (to see the arc of the lash), R reset
+//!       snaps it towards you), 1-5 kits (standard, long reel, thin filament, heavy tip, strong reel motor), C side
+//!       camera (to see the arc of the lash), R reset
 //!   cargo run -p game --example whip --release -- --shots <dir>
 //!       a scripted run: strikes at dummies past columns, a grab dragged and thrown, a grabbed cable; PNGs, then exit
 //!
@@ -33,6 +33,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const LINE: u32 = 0xfff6ea;
 const GLOW: u32 = 0xffe2c0;
 const HOT: u32 = 0xff8a3a;
+/// What a dummy weighs (kg), as a small robot.
+const DUMMY_KG: f64 = 80.0;
 /// Wear a dummy's part takes before it is cut through.
 const LIMIT: f64 = 6.0;
 const WRIST_Y: f64 = 1.25;
@@ -130,11 +132,12 @@ struct Scene {
     ring_mesh: Handle<Mesh>,
 }
 
-const KITS: [(&str, Kit); 4] = [
-    ("standard", Kit { reach: 4.6, speed: 1.0, thin: 1.0, tip: 5.0 }),
-    ("long reel", Kit { reach: 5.4, speed: 0.85, thin: 1.0, tip: 5.0 }),
-    ("thin filament", Kit { reach: 4.6, speed: 1.0, thin: 1.7, tip: 4.0 }),
-    ("heavy tip", Kit { reach: 4.6, speed: 0.9, thin: 1.0, tip: 10.0 }),
+const KITS: [(&str, Kit); 5] = [
+    ("standard", Kit { reach: 4.6, speed: 1.0, thin: 1.0, tip: 5.0, pull: 3000.0 }),
+    ("long reel", Kit { reach: 5.4, speed: 0.85, thin: 1.0, tip: 5.0, pull: 3000.0 }),
+    ("thin filament", Kit { reach: 4.6, speed: 1.0, thin: 1.7, tip: 4.0, pull: 3000.0 }),
+    ("heavy tip", Kit { reach: 4.6, speed: 0.9, thin: 1.0, tip: 10.0, pull: 3000.0 }),
+    ("strong reel motor (upgrade)", Kit { reach: 4.6, speed: 1.0, thin: 1.0, tip: 5.0, pull: 12000.0 }),
 ];
 
 #[derive(Resource)]
@@ -405,7 +408,7 @@ fn input(
         s.grab = Some(s.aim);
     }
     s.hold = keys.pressed(KeyCode::KeyQ);
-    for (i, k) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4].into_iter().enumerate() {
+    for (i, k) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5].into_iter().enumerate() {
         if keys.just_pressed(k) {
             s.kit = i;
             s.whip.kit = KITS[i].1;
@@ -481,6 +484,8 @@ fn step(time: Res<Time>, mut scene: ResMut<Scene>, mut commands: Commands, mut m
                 r: th.r as f64,
                 enemy: matches!(th.what, What::Torso(_) | What::Arm(..)),
                 thin: th.what == What::Cable,
+                // a dummy weighs as a small robot; the rest is fixed
+                mass: if matches!(th.what, What::Torso(_) | What::Arm(..)) { DUMMY_KG } else { f64::INFINITY },
             })
             .collect();
         let ask = Ask {
@@ -796,7 +801,7 @@ fn hud(scene: Res<Scene>, mut text: Query<&mut Text, With<Hud>>) {
     let Ok(mut t) = text.single_mut() else { return };
     let w = &s.whip;
     let mut out = format!(
-        "THE MONOFILAMENT WHIP   kit {} (1-4): reach {:.1} m, drive {:.2}, filament {:.1}, tip {:.0}\n\
+        "THE MONOFILAMENT WHIP   kit {} (1-5): reach {:.1} m, drive {:.2}, filament {:.1}, tip {:.0}\n\
          LMB strike   Q grab (hold: drag it to your aim; let go: throw; tap: snap it to you)   WASD move   C side camera   R reset\n\
          aiming at {}   {:?}{}   tip {:.0} m/s   holding {}\n",
         KITS[s.kit].0,

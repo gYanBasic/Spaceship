@@ -30,6 +30,8 @@ pub mod graft;
 pub mod machines;
 pub mod charges;
 pub mod whip;
+pub mod pinch;
+pub mod whips;
 pub mod mobs;
 pub mod monster;
 pub mod net;

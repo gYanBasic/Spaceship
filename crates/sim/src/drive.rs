@@ -6,13 +6,14 @@ use crate::sim::Sim;
 
 /// Held at the hip: no block, no leap.
 pub fn hip(arm: &str) -> bool {
-    matches!(arm, "gun" | "mines")
+    matches!(arm, "gun" | "mines" | "whip")
 }
 /// What Q does with each weapon; None does nothing.
 pub fn q_skill(arm: &str) -> Option<&'static str> {
     match arm {
         "sword" => Some("thrust"),
         "mallet" => Some("slam"),
+        "whip" => Some("grab"),
         _ => None,
     }
 }
@@ -35,6 +36,8 @@ pub struct Held {
     pub lmb: bool,
     /// E (or both buttons with the sword)
     pub held: bool,
+    /// Q (the whip keeps hold of what it grabbed while it is down)
+    pub q: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -54,7 +57,7 @@ impl Driver {
         let rmb = rmb.unwrap_or(self.rmb);
         let arm = sim.f().arm;
         if k == "bash" {
-            self.want_bash = arm != "mines";
+            self.want_bash = arm != "mines" && arm != "whip";
         }
         if k == "attack" {
             self.want_bash = rmb && arm == "sword";
@@ -70,7 +73,7 @@ impl Driver {
         let mut aim = o.aim;
         self.rmb = o.rmb;
         if let Some(on) = o.on {
-            aim = if arm == "gun" {
+            aim = if arm == "gun" || arm == "whip" {
                 o.at.unwrap_or(aim)
             } else {
                 sim.spot_on(on)
@@ -78,6 +81,9 @@ impl Driver {
         }
         let point = if hip(arm) && o.hover { o.at } else { None };
         sim.steer(o.wish, aim, o.rmb, o.held, o.mark, point);
+        if arm == "whip" {
+            sim.whip_hold(o.q);
+        }
         let (queued, mode) = (sim.f().queued.is_some(), sim.f().mode);
         if o.held && self.want_bash && !queued {
             if mode == "guard" {
@@ -90,7 +96,8 @@ impl Driver {
             self.want_bash = false;
         }
         let (queued, mode) = (sim.f().queued.is_some(), sim.f().mode);
-        if o.lmb && !o.rmb && !queued && (mode == "recover" || (hip(arm) && mode == "guard")) {
+        // held down, the gun fires again and again; the whip lashes once a click
+        if o.lmb && !o.rmb && !queued && arm != "whip" && (mode == "recover" || (hip(arm) && mode == "guard")) {
             sim.use_skill("attack");
         }
     }

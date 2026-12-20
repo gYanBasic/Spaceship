@@ -580,6 +580,7 @@ fn held_to_intent(game: Option<Res<Game>>, mut input: ResMut<NetInput>) {
         rmb: h.rmb,
         lmb: h.lmb,
         held: h.held,
+        q: h.q,
     };
 }
 

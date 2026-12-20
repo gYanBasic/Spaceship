@@ -208,8 +208,8 @@ pub fn kit(arm: &str, k: &str) -> Option<&'static str> {
         ("sword", "block") => Some("Block"),
         ("sword", "q") => Some("Thrust"),
         ("sword", "bash") => Some("Shield bash (hold to load)"),
-        ("mallet", "name") => Some("Mallet"),
-        ("mallet", "attack") => Some("Mallet"),
+        ("mallet", "name") => Some("Magnetic pinch"),
+        ("mallet", "attack") => Some("Hammer (bank full: the coil jams what it hits)"),
         ("mallet", "block") => Some("Block with the haft"),
         ("mallet", "q") => Some("Leap slam"),
         ("mallet", "bash") => Some("Crushing blow (hold to load)"),
@@ -219,6 +219,9 @@ pub fn kit(arm: &str, k: &str) -> Option<&'static str> {
         ("mines", "name") => Some("Lightning charges"),
         ("mines", "attack") => Some("Throw a charge"),
         ("mines", "bash") => Some("Set them all off"),
+        ("whip", "name") => Some("Monofilament whip"),
+        ("whip", "attack") => Some("Lash"),
+        ("whip", "q") => Some("Grab (hold: drag to aim; let go: throw)"),
         (_, "dodge") => Some("Dodge"),
         (_, "jump") => Some("Jump"),
         _ => None,
@@ -348,6 +351,22 @@ fn list(ids: &str) -> String {
         n => format!("{} and {}", names[..n - 1].join(", "), names[n - 1]),
     }
 }
+/// A robot's part (or a giant's limb) in words: "uarmL" is the upper arm.
+fn part_name(role: &str) -> String {
+    let base = role.strip_suffix(['L', 'R']).unwrap_or(role);
+    match base {
+        "uarm" => "upper arm",
+        "farm" => "forearm",
+        "thigh" => "thigh",
+        "shin" => "shin",
+        "foot" => "foot",
+        "torso" => "body",
+        "pelvis" => "hips",
+        "head" => "head",
+        other => other,
+    }
+    .to_string()
+}
 fn the(w: &str) -> String {
     if w == "body" { "monster".into() } else { w.to_string() }
 }
@@ -439,6 +458,21 @@ pub fn line_for(e: &Event, me: usize, arm: &str, held: f64) -> Option<String> {
             }
         }
         "burnt" => "A robot's actuators burn out for good".into(),
+        "wrap" => format!("The line wraps the {what}"),
+        "pinch" => {
+            let part = t("part");
+            let part = part_name(&part);
+            if t("what") == "giant" {
+                format!("The coil fires: the monster's {part} goes numb")
+            } else {
+                format!("The coil fires: the robot's {part} jams")
+            }
+        }
+        "crushed" => format!("The robot's {} is crushed for good", part_name(&t("what"))),
+        "unlocked" => format!("The lock gives: the robot's {} drops off whole", part_name(&t("what"))),
+        "unwrap" if n("s") > 3.0 => format!("Throws the {what}"),
+        "yank" => "Yanks a robot off its feet".into(),
+        "worn" => "Worn through: the cut part comes away".into(),
         "notice" if what != "debris" && what != "robot" => {
             if b("air") {
                 format!("Twists in the air to meet the {what}")
