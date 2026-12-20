@@ -7,11 +7,17 @@
 //! more reach and power on that side, slower turning, a lopsided walk, more power drawn, and it comes off more easily.
 //! Every number is in `sim::body::Tune`.
 //!
-//!   cargo run -p game --example graft -- [--giant] [--rack] [--shots <dir>]
+//!   cargo run -p game --example graft -- [--bot upright|tracked|spider] [--giant] [--rack] [--yard] [--shots <dir>]
+//!
+//! Three types of bot: upright, tracked and spider (sim::body::TYPES), each with its own gear in its own colours: a
+//! part couples only on the type it was made for. Heads fit any type.
 //!
 //! Keys: H take the part at your feet (H again or Esc: leave it), 1-9 where it goes, N drop a rack of test parts
-//! around you (every limb kind in every size class, robot-made and your own spares), R start again small; the game's
-//! own keys otherwise. `--giant` lets the giant fight too; `--rack` drops the test rack at the start; `--shots <dir>`
+//! around you (every limb kind in every size class, robot-made and your own spares), Y the parts yard (a whole
+//! medium bot and a whole large one in rows: the upright's every part, the tracked and the spider's hips and legs),
+//! T start again small as the next type of bot, R start again small; the game's own keys otherwise. `--bot` picks
+//! the type to start as; `--giant` lets the giant fight too; `--rack` drops the test rack at the start; `--yard`
+//! starts in the parts yard, without robots; `--shots <dir>`
 //! plays itself through a graft, saves pictures and quits.
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -33,6 +39,8 @@ use sim::math::V3;
 struct Args {
     giant: bool,
     rack: bool,
+    yard: bool,
+    bot: &'static str,
     shots: Option<PathBuf>,
 }
 
@@ -40,6 +48,8 @@ fn parse() -> Args {
     let mut a = Args {
         giant: false,
         rack: false,
+        yard: false,
+        bot: "upright",
         shots: None,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -48,6 +58,15 @@ fn parse() -> Args {
         match args[i].as_str() {
             "--giant" => a.giant = true,
             "--rack" => a.rack = true,
+            "--yard" => a.yard = true,
+            "--bot" => {
+                let want = args.get(i + 1).map(String::as_str).unwrap_or("");
+                match sim::body::TYPES.iter().find(|(n, _)| *n == want) {
+                    Some((n, _)) => a.bot = n,
+                    None => eprintln!("--bot upright|tracked|spider"),
+                }
+                i += 1;
+            }
             "--shots" => {
                 a.shots = args.get(i + 1).map(PathBuf::from);
                 i += 1;
@@ -67,7 +86,7 @@ fn main() -> AppExit {
     let cfg = Cfg {
         map: "arena".into(),
         arm: Some("sword".into()),
-        mobs: 6,
+        mobs: if args.yard { 0 } else { 6 },
         foe: if args.giant { "any" } else { "none" }.into(),
         ..Cfg::default()
     };
@@ -143,8 +162,11 @@ fn keys(
         return;
     }
     if g.sim.body.get(me).is_none() {
+        g.sim.body.start_type = args.bot;
         g.sim.start_body(me);
-        if args.rack {
+        if args.yard {
+            g.sim.drop_rack(me, "yard");
+        } else if args.rack {
             g.sim.drop_test_parts(me);
         }
     }
@@ -167,6 +189,14 @@ fn keys(
     }
     if !choosing && keys.just_pressed(KeyCode::KeyN) {
         g.sim.drop_test_parts(me);
+    }
+    if !choosing && keys.just_pressed(KeyCode::KeyY) {
+        g.sim.drop_rack(me, "yard");
+    }
+    if !choosing && keys.just_pressed(KeyCode::KeyT) && g.sim.body.get(me).is_some_and(|b| b.graft.is_none()) {
+        let types = sim::body::TYPES;
+        let now = types.iter().position(|(n, _)| *n == g.sim.body.start_type).unwrap_or(0);
+        g.sim.start_as(me, types[(now + 1) % types.len()].0);
     }
     if choosing {
         let opts = g.sim.graft_options(me);
@@ -369,12 +399,7 @@ fn nano(
                 want.insert(key, (part.grid.clone(), 1.0));
             } else if let Some(p) = growing {
                 // the liquid it is grafted from, in the shape of the gap, thinning as the part grows
-                let mut g = sim::voxels::fighter_grids()
-                    .parts()
-                    .into_iter()
-                    .find(|(k, _)| *k == n.slot)
-                    .map(|(_, g)| g.clone())
-                    .unwrap();
+                let mut g = sim::kit::grid(n.kind, n.side, Maker::Envoy, &sim::voxels::fighter_grids(), "");
                 g.k = b.size();
                 want.insert(key, (g, 1.0 - ease(p)));
             }
@@ -491,6 +516,13 @@ fn box_of(kind: &str) -> (f32, f32) {
         "thigh" => (0.17, 0.44),
         "shin" => (0.15, 0.42),
         "foot" => (0.2, 0.09),
+        "hub" => (0.5, 0.14),
+        "tracks" => (0.16, 0.6),
+        "sleg" => (0.09, 0.4),
+        "stip" => (0.08, 0.5),
+        "tread" => (0.18, 0.3),
+        "plant" => (0.16, 0.13),
+        "cell" => (0.09, 0.13),
         _ => (0.2, 0.2),
     }
 }
@@ -538,6 +570,18 @@ fn screen(
     let near = g.sim.loot_near(me);
     if let Some((cam, gt)) = cams.iter().filter(|(c, _)| c.is_active).max_by_key(|(c, _)| c.order) {
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("loot")));
+        // the yard's row signs, on the floor at the start of each row
+        for (w, label) in &g.sim.body.signs {
+            if let Ok(s) = cam.world_to_viewport(gt, Vec3::new(w.x as f32, w.y as f32, w.z as f32)) {
+                p.text(
+                    egui::pos2(s.x / ppp, s.y / ppp),
+                    egui::Align2::RIGHT_CENTER,
+                    label,
+                    egui::FontId::proportional(15.0),
+                    OVER,
+                );
+            }
+        }
         for (i, l) in g.sim.body.loot.iter().enumerate() {
             let w = g.sim.parts[l.pieces[0].2].mid();
             let Ok(s) = cam.world_to_viewport(gt, Vec3::new(w.x as f32, w.y as f32, w.z as f32)) else {
@@ -574,8 +618,8 @@ fn screen(
                 text(
                     ui,
                     format!(
-                        "{} frame {:.1} m · gaps {gaps} · oversized {}/{}",
-                        CLASS_NAME[b.class], CLASS_H[b.class], e.oversized, tune.oversized_max
+                        "{} {} bot {:.1} m · gaps {gaps} · oversized {}/{}",
+                        CLASS_NAME[b.class], b.plan, CLASS_H[b.class], e.oversized, tune.oversized_max
                     ),
                     13.0,
                     BONE,
@@ -594,7 +638,14 @@ fn screen(
                 ui.painter().rect_filled(f, 0, if low { BAD } else { NANO_C });
                 text(
                     ui,
-                    format!("power {:.0}% · draw {:.2}/s{}", b.power * 100.0, e.draw, if low { " · LOW: arms weaken" } else { "" }),
+                    format!(
+                        "power {:.0}% of {:.2} · plant +{:.2}/s · draw {:.2}/s{}",
+                        b.power * 100.0,
+                        e.store,
+                        e.regen,
+                        e.draw,
+                        if low { " · LOW: arms weaken" } else { "" }
+                    ),
                     11.0,
                     BONE,
                 );
@@ -612,7 +663,7 @@ fn screen(
                 {
                     text(ui, s.clone(), 12.0, OVER);
                 }
-                text(ui, "H take a part · N next test rack · R again", 10.0, egui::Color32::from_gray(150));
+                text(ui, "H take a part · N next test rack · Y parts yard · T next bot type · R again", 10.0, egui::Color32::from_gray(150));
             });
         });
     // ---- the construction screen
@@ -676,6 +727,11 @@ fn screen(
                         let c = to(n.at[0], n.at[1] - (h / 2.0 / k * 0.9) as f64);
                         let r = egui::Rect::from_center_size(c, egui::vec2(w * px * base, h * px * base));
                         let opt = opts.iter().position(|(o, _)| *o == i);
+                        if !b.open(i) {
+                            // a battery socket past the torso's room: an empty outline
+                            p.rect_stroke(r, 2, egui::Stroke::new(1.0, egui::Color32::from_gray(80)), egui::StrokeKind::Inside);
+                            continue;
+                        }
                         match &n.fill {
                             Fill::Liquid => {
                                 // nano-matter: a shimmer of little squares

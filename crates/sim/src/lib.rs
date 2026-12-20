@@ -27,6 +27,8 @@ pub mod climb;
 pub mod conduits;
 pub mod fighter;
 pub mod graft;
+pub mod kit;
+pub mod plans;
 pub mod machines;
 pub mod charges;
 pub mod whip;

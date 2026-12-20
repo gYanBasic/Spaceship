@@ -174,8 +174,11 @@ impl Sim {
         }
         f.climb.now = Some(c);
         for (k, p, q) in set {
-            let id = f.parts.get(&k).expect("fighter part");
+            // a body plan beyond the biped (crate::plans) may lack some of these
+            let Some(id) = f.parts.get(&k) else { continue };
             self.parts[id].place(p, q);
         }
+        let w = self.who;
+        self.pose_extras(w);
     }
 }

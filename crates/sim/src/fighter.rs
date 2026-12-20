@@ -17,6 +17,7 @@ use crate::math::{
     KneeMem, Q4, UP, V3, Z, approach, clamp, follow, frame, knee, limit, turn_x, wrap, yaw_dir, yaw_dir_y, yaw_of,
     yaw_q,
 };
+use crate::graft::Feet;
 use crate::ragdoll::{self, Parent, SKELETON};
 use crate::sim::Sim;
 
@@ -2486,15 +2487,13 @@ impl Sim {
         let spin = V3::new(v.z, 0.0, -v.x).scale(0.55);
         v.y = v.y.max(1.2);
         self.crew[w].f.joints.clear();
-        let part = |n: &str| {
-            named
-                .iter()
-                .find(|(k, _)| k == n)
-                .map(|&(_, id)| id)
-                .expect("fighter part")
-        };
+        // a body plan beyond the biped may lack some of these (no legs on a spider hub) and have others
+        let part = |n: &str| named.iter().find(|(k, _)| k == n).map(|&(_, id)| id);
+        let extra = self.body_joints(w);
         for n in ["L", "R"] {
-            let (fa, ua) = (part(&format!("farm{n}")), part(&format!("uarm{n}")));
+            let (Some(fa), Some(ua)) = (part(&format!("farm{n}")), part(&format!("uarm{n}"))) else {
+                continue;
+            };
             let q = frame(
                 UP.apply_quaternion(self.parts[fa].q),
                 Z.apply_quaternion(self.parts[ua].q),
@@ -2516,7 +2515,7 @@ impl Sim {
         let anchor =
             |s: &Sim, a: PartId, b: PartId| (s.parts[b].p - s.parts[a].p).apply_quaternion(s.parts[a].q.invert());
         let joint = |s: &mut Sim, a: &str, b: &str| {
-            let (a, b) = (part(a), part(b));
+            let (Some(a), Some(b)) = (part(a), part(b)) else { return };
             let at = anchor(&*s, a, b);
             let j = SphericalJointBuilder::new()
                 .local_anchor1(at.r())
@@ -2526,7 +2525,7 @@ impl Sim {
             s.crew[w].f.joints.push(h);
         };
         let hinge = |s: &mut Sim, a: &str, b: &str, lo: f64, hi: f64| {
-            let (a, b) = (part(a), part(b));
+            let (Some(a), Some(b)) = (part(a), part(b)) else { return };
             let at = anchor(&*s, a, b);
             let j = RevoluteJointBuilder::new(Vector::X)
                 .local_anchor1(at.r())
@@ -2546,11 +2545,14 @@ impl Sim {
             hinge(self, &format!("thigh{s}"), &format!("shin{s}"), 0.03, 2.2);
             hinge(self, &format!("shin{s}"), &format!("foot{s}"), -0.4, 0.85);
         }
+        for (a, b) in extra {
+            joint(self, a, b);
+        }
         // the sword stays in the hand: fixed to the forearm as the fall found them, unable to cut until they stand
         if self.crew[w].f.grip < 1.0 {
             self.drop_sword(-1.0); // already out of the hand: it stays where it is
         } else {
-            let fa = part("farmR");
+            let fa = part("farmR").expect("a sword arm");
             let hand = *self.world.bodies[self.parts[fa].rb.expect("rag body")].position();
             let (srb, scol) = (self.crew[w].s.rb, self.crew[w].s.col);
             let held = hand.inverse() * *self.world.bodies[srb].position();
@@ -2580,7 +2582,9 @@ impl Sim {
         for _ in 0..2 {
             for j in SKELETON.iter() {
                 let f = &self.crew[w].f;
-                let (a, b) = (part(f, &j.a), part(f, &j.b));
+                let (Some(a), Some(b)) = (f.parts.get(&j.a), f.parts.get(&j.b)) else {
+                    continue;
+                };
                 ragdoll::ease(
                     &mut self.world.bodies,
                     Parent::Part(&self.parts[a]),
@@ -2856,7 +2860,10 @@ impl Sim {
             );
         }
         let gt = &f.gait;
-        let steps: Vec<V3> = (0..2).filter(|&i| landed[i]).map(|i| gt.feet[i].p).collect();
+        let steps: Vec<V3> = (0..2)
+            .filter(|&i| landed[i] && sz.feet == Feet::Two)
+            .map(|i| gt.feet[i].p)
+            .collect();
         let legs = gt.feet[0].p - gt.feet[1].p;
         let reach = legs.dot(fwd);
         let mid = (gt.feet[0].p + gt.feet[1].p).scale(0.5);
@@ -2880,6 +2887,10 @@ impl Sim {
             }) * bk
             - lurch
             + (time * 2.4).sin() * 0.008;
+        // on a spider hub or treads the hips glide: no stride to ride over, only the drift of breathing
+        if sz.feet != Feet::Two {
+            hip = V3::new(f.pos.x, 1.1 * leg + f.air - f.low * bk + (time * 2.4).sin() * 0.008, f.pos.z);
+        }
         // the whip: the weight goes back onto the rear foot as it loads, and forward over the front one as it throws
         if let Some((cock, strike)) = lash {
             hip = hip.add_scaled(fwd, 0.14 * strike - 0.1 * cock);
@@ -2986,7 +2997,8 @@ impl Sim {
                 q = oq.slerp(q, e);
                 p.y += (e * PI).sin() * 0.1;
             }
-            let id = f.parts.get(&k).expect("fighter part");
+            // a body without legs (a spider hub, treads) has no thighs to place
+            let Some(id) = f.parts.get(&k) else { continue };
             self.parts[id].place(p, q);
         }
         if f.rise < 1.0 {
@@ -2995,6 +3007,7 @@ impl Sim {
         for p in steps {
             self.emit("step", ev!["p" => p, "v" => pace]);
         }
+        self.pose_extras(w);
     }
 }
 

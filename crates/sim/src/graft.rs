@@ -9,6 +9,7 @@
 use rapier3d::prelude::*;
 
 use crate::body::{Body, Build, Fill, Grafting, Job, Loot, Maker, NANO, Piece, Tune, kind_of, scale_of};
+use crate::kit;
 use crate::core::{GROUP, Owner, PartId, groups};
 use crate::fighter::{FIGHTER_KG, HITS, STAND, Target};
 use crate::math::{V3, yaw_dir};
@@ -30,6 +31,16 @@ pub struct Sizes {
     pub limp: f64,
     /// how far the body leans toward the heavy side
     pub lean: f64,
+    /// what it stands on
+    pub feet: Feet,
+}
+
+/// What a body stands on: two legs (the gait's), many (a spider hub's, stepping on their own), or treads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feet {
+    Two,
+    Many,
+    Track,
 }
 
 impl Sizes {
@@ -42,6 +53,7 @@ impl Sizes {
         heavy: 0.0,
         limp: 0.0,
         lean: 0.0,
+        feet: Feet::Two,
     };
     /// An arm's reach against a medium arm (upper arm 0.47, forearm 0.6).
     pub fn arm(&self, si: usize) -> f64 {
@@ -59,27 +71,47 @@ impl Sizes {
     }
 }
 
-/// The test racks, in the order N drops them.
-pub const RACKS: [&str; 3] = ["sizes", "builds", "wrecks"];
+/// The test racks, in the order N drops them; "yard" lays out whole bodies to rebuild, tier by tier.
+pub const RACKS: [&str; 4] = ["sizes", "builds", "wrecks", "yard"];
 
 /// One loose chain on a test rack: each segment's slot, class, maker and build, top first.
 struct Spec {
     segs: Vec<(&'static str, usize, Maker, Build)>,
     worn: bool,
+    /// the type of bot it is made for
+    bot: &'static str,
+}
+
+/// A rack's limb, as the type of bot it is for has it: a spider's legs for an upright's (thigh to the front upper leg,
+/// shin to its lower), treads for a tracked bot's; a foot has no place on either.
+fn for_type(slots: &[&'static str], ty: &str) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for &s in slots {
+        let (kind, side) = kind_of(s);
+        let lr = if side > 0.0 { "L" } else { "R" };
+        let t = match (ty, kind) {
+            ("spider", "thigh") => Some(crate::body::slot_of("sleg", if side > 0.0 { "L1" } else { "R1" })),
+            ("spider", "shin") => Some(crate::body::slot_of("stip", if side > 0.0 { "L1" } else { "R1" })),
+            ("spider", "foot") | ("tracked", "shin") | ("tracked", "foot") => None,
+            ("tracked", "thigh") => Some(crate::body::slot_of("tread", lr)),
+            _ => Some(s),
+        };
+        if let Some(t) = t
+            && !out.contains(&t)
+        {
+            out.push(t);
+        }
+    }
+    out
 }
 
 fn side_i(side: f64) -> usize {
     if side > 0.0 { 0 } else { 1 }
 }
 
-/// The envoy's own model of a slot (what nano-matter takes the shape of).
-fn own_grid(slot: &str) -> Grid {
-    fighter_grids()
-        .parts()
-        .into_iter()
-        .find(|(k, _)| *k == slot)
-        .map(|(_, g)| g.clone())
-        .expect("a fighter slot")
+/// The envoy's own model of a part kind on a side (what nano-matter takes the shape of).
+fn own_grid(kind: &str, side: f64) -> Grid {
+    kit::grid(kind, side, Maker::Envoy, &fighter_grids(), "")
 }
 
 /// A grid turned to the other side: the cubes mirrored, and a drawn body's name with it.
@@ -110,7 +142,20 @@ impl Sim {
             return Sizes::ONE;
         };
         let t = &self.body.tune;
-        let two = |l: &str, r: &str| [b.slot_len(l), b.slot_len(r)];
+        let feet = match b.hips() {
+            "hub" => Feet::Many,
+            "tracks" => Feet::Track,
+            _ => Feet::Two,
+        };
+        // the hips stand as high as legs their own size would hold them
+        let hips = b.slot_len("pelvis");
+        let two = |l: &str, r: &str| {
+            if feet == Feet::Two {
+                [b.slot_len(l), b.slot_len(r)]
+            } else {
+                [hips; 2]
+            }
+        };
         let mut heavy = 0.0;
         let mut lop = false;
         for i in 0..b.nodes.len() {
@@ -128,10 +173,11 @@ impl Sim {
             heavy: heavy.clamp(-1.0, 1.0),
             limp: 0.0,
             lean: heavy.clamp(-1.0, 1.0) * t.oversized_lean,
+            feet,
         };
         let uneven = (s.leg(0) - s.leg(1)).abs() > 0.02;
         Sizes {
-            limp: if lop || uneven { t.limp } else { 0.0 },
+            limp: if (lop || uneven) && feet == Feet::Two { t.limp } else { 0.0 },
             heavy: if uneven && s.heavy == 0.0 {
                 if s.leg(0) > s.leg(1) { 0.5 } else { -0.5 }
             } else {
@@ -161,19 +207,46 @@ impl Sim {
         let s = |slot: &str| b.slot(slot).map_or(1.0, |i| b.strength(i, t));
         (0.4 * s(u) + 0.6 * s(f)) * self.power_k(b)
     }
+    /// The couplings a fall joins beyond the biped's skeleton: (parent slot, slot) for each part the biped has not.
+    pub fn body_joints(&self, w: usize) -> Vec<(&'static str, &'static str)> {
+        let Some(b) = self.body.get(w) else { return Vec::new() };
+        b.nodes
+            .iter()
+            .filter(|n| !crate::voxels::FighterGrids::ROLES.contains(&n.slot) && n.job != Job::Inner)
+            .filter_map(|n| n.parent.map(|p| (b.nodes[p].slot, n.slot)))
+            .collect()
+    }
     /// How fast the body can turn: slower with each oversized part.
     pub fn turn_k(&self, w: usize) -> f64 {
         let Some(b) = self.body.get(w) else { return 1.0 };
-        b.turn(&self.body.tune)
+        let t = &self.body.tune;
+        b.turn(t)
+            * match b.hips() {
+                "tracks" => t.track_turn,
+                "hub" => t.spider_turn,
+                _ => 1.0,
+            }
     }
-    /// How fast it walks and runs: a nano-matter leg drags.
+    /// How fast it walks and runs: a nano-matter leg drags; treads roll faster than legs walk; a spider's legs share
+    /// the load, so each nano-matter one drags only its share.
     pub fn legs_k(&self, w: usize) -> f64 {
         let Some(b) = self.body.get(w) else { return 1.0 };
-        let liquid = b
-            .nodes
-            .iter()
-            .any(|n| n.job == Job::Leg && matches!(n.fill, Fill::Liquid));
-        if liquid { self.body.tune.liquid_leg_speed } else { 1.0 }
+        let t = &self.body.tune;
+        // each leg segment: a real one 1, nano-matter drags
+        let legs: Vec<f64> = (0..b.nodes.len())
+            .filter(|&i| b.nodes[i].job == Job::Leg)
+            .map(|i| match b.nodes[i].fill {
+                Fill::Liquid => t.liquid_leg_speed,
+                Fill::Part(_) => 1.0,
+            })
+            .collect();
+        let worst = legs.iter().copied().fold(1.0, f64::min);
+        match b.hips() {
+            // six legs share the load: each drags only its share
+            "hub" => t.spider_speed * legs.iter().sum::<f64>() / legs.len().max(1) as f64,
+            "tracks" => t.track_speed * worst,
+            _ => worst,
+        }
     }
     /// Where the weapon is held, for this body: the whole stance shrunk to the frame's size about the feet, then the
     /// hand moved along the arm by how much longer or shorter the weapon arm is than the frame's own.
@@ -204,18 +277,63 @@ impl Sim {
         while self.body.of.len() <= w {
             self.body.of.push(None);
         }
-        let b = Body::biped(&self.body.tune);
+        let b = Body::of_type(&self.body.tune, self.body.start_type);
+        // every part of the new body in its own look (the type's colours), whatever the slot held before
+        let mine = fighter_grids();
+        for n in &b.nodes {
+            if let (Fill::Part(p), Some(id)) = (&n.fill, self.crew[w].f.parts.get(n.slot)) {
+                let g = kit::grid(n.kind, n.side, p.maker, &mine, p.bot);
+                self.set_grid(id, g);
+            }
+        }
         self.body.of[w] = Some(b);
         self.apply_body(w);
     }
-    /// The fighter's parts, gait and capsule made to match the tree.
+    /// Starts crew member w again small as a bot of this type (crate::body::TYPES), and new bodies after a reset too.
+    pub fn start_as(&mut self, w: usize, ty: &'static str) {
+        self.body.start_type = ty;
+        self.start_body(w);
+        let name = crate::body::TYPES.iter().find(|(n, _)| *n == ty).map_or("upright", |(n, _)| *n);
+        self.say(w, format!("Starting again as a small {name} bot"));
+    }
+    /// The fighter's parts, gait and capsule made to match the tree: a part for every slot the tree has (new ones
+    /// made where the old torso was), none for slots it no longer has.
     fn apply_body(&mut self, w: usize) {
         let Some(b) = self.body.get(w).cloned() else { return };
+        let stale: Vec<(String, PartId)> = self.crew[w]
+            .f
+            .parts
+            .iter()
+            .filter(|(n, _)| !b.nodes.iter().any(|nd| nd.slot == *n))
+            .map(|(n, id)| (n.to_string(), id))
+            .collect();
+        for (n, id) in stale {
+            self.crew[w].f.parts.remove(&n);
+            self.drop_part(id);
+        }
+        let at = self.crew[w].f.parts.get("torso").map(|id| (self.parts[id].p, self.parts[id].q));
+        for n in &b.nodes {
+            // internals sit inside the torso: no part of their own on the fighter
+            if self.crew[w].f.parts.get(n.slot).is_some() || n.job == Job::Inner {
+                continue;
+            }
+            let g = match &n.fill {
+                Fill::Liquid => Self::nano(n.kind, n.side, b.size()),
+                Fill::Part(p) => kit::grid(n.kind, n.side, p.maker, &fighter_grids(), p.bot),
+            };
+            let id = self.parts.make(g, Owner::F, n.slot);
+            self.parts[id].fi = Some(w);
+            if let Some((p, q)) = at {
+                self.parts[id].place(p, q);
+            }
+            self.parts.add(id);
+            self.crew[w].f.parts.insert(n.slot, id);
+        }
         for (i, n) in b.nodes.iter().enumerate() {
             let Some(id) = self.crew[w].f.parts.get(n.slot) else { continue };
             let k = b.scale(i);
             match &n.fill {
-                Fill::Liquid => self.set_grid(id, Self::nano(n.slot, k)),
+                Fill::Liquid => self.set_grid(id, Self::nano(n.kind, n.side, k)),
                 Fill::Part(p) => {
                     let mut g = self.parts[id].grid.clone();
                     g.k = k;
@@ -249,9 +367,9 @@ impl Sim {
             b.seen_hits = self.log.robot_hits;
         }
     }
-    /// A slot's shape in nano-matter.
-    fn nano(slot: &str, k: f64) -> Grid {
-        let mut g = own_grid(slot);
+    /// A part kind's shape in nano-matter.
+    fn nano(kind: &str, side: f64, k: f64) -> Grid {
+        let mut g = own_grid(kind, side);
         g.skin = Some(NANO.into());
         g.k = k;
         g
@@ -291,7 +409,7 @@ impl Sim {
             .zip(ids)
             .map(|(n, &id)| {
                 let (k, side) = kind_of(n);
-                (k, side, id, Piece::robot(&t, crate::body::MADE))
+                (k, side, id, Piece::robot(&t, crate::body::MADE).of("upright", k))
             })
             .collect();
         self.add_loot(pieces, false);
@@ -351,6 +469,13 @@ impl Sim {
     /// the two sizes a small frame can take), "wrecks" (worn parts, chains of mixed builds and sizes, the envoy's
     /// big spares). Each part has a small random quirk to its strength and durability. For trying the fitting rules
     /// and what parts do without farming robots.
+    /// Drops the named rack (see RACKS) next, then carries on in turn from it.
+    pub fn drop_rack(&mut self, w: usize, name: &str) {
+        if let Some(i) = RACKS.iter().position(|r| *r == name) {
+            self.body.rack = i;
+        }
+        self.drop_test_parts(w);
+    }
     pub fn drop_test_parts(&mut self, w: usize) {
         let chosen: Vec<u32> = self.body.of.iter().flatten().filter_map(|b| b.choosing).collect();
         let mut i = 0;
@@ -368,14 +493,59 @@ impl Sim {
         let b = |name: &str| *t.builds.iter().find(|b| b.name == name).unwrap_or(&t.builds[0]);
         let (r, e) = (Maker::Robot, Maker::Envoy);
         let chains: [&[&str]; 5] = [&["uarmL", "farmL"], &["farmR"], &["thighL", "shinL", "footL"], &["shinR", "footR"], &["footL"]];
+        // the test racks are for the type of bot you are; the yard has every type's
+        let ty = self.body.get(w).map_or("upright", |b| b.plan);
         let even = |slots: &[&'static str], class: usize, m: Maker, bd: Build| -> Spec {
             Spec {
                 segs: slots.iter().map(|&s| (s, class, m, bd)).collect(),
                 worn: false,
+                bot: ty,
             }
         };
         let mut specs: Vec<Spec> = Vec::new();
+        // where each lies and which way it points (by default a ring round you, pointing out), and the signs
+        let mut places: Vec<(V3, f64)> = Vec::new();
+        self.body.signs.clear();
+        let pos = self.crew[w].f.pos;
         match which {
+            "yard" => {
+                // whole bots to rebuild, tier by tier: in front of you every part of a medium (tier 1) robot of each
+                // type, one row a type; behind you the same, large (tier 2)
+                let legs: Vec<Vec<&'static str>> = ["L1", "L2", "L3", "R1", "R2", "R3"]
+                    .into_iter()
+                    .map(|n| vec![crate::body::slot_of("sleg", n), crate::body::slot_of("stip", n)])
+                    .collect();
+                let top = |hips: &'static str| -> Vec<Vec<&'static str>> {
+                    vec![vec!["torso"], vec!["head"], vec![hips], vec!["uarmL", "farmL"], vec!["uarmR", "farmR"]]
+                };
+                let rows: [(&'static str, Vec<Vec<&'static str>>); 4] = [
+                    ("upright", [top("pelvis"), vec![vec!["thighL", "shinL", "footL"], vec!["thighR", "shinR", "footR"]]].concat()),
+                    ("tracked", [top("tracks"), vec![vec!["treadL"], vec!["treadR"]]].concat()),
+                    ("spider", [top("hub"), legs].concat()),
+                    // for any type: a power plant and as many batteries as the tier's torso has room for
+                    ("internals", vec![vec!["plant"], vec!["cell1"], vec!["cell2"], vec!["cell3"]]),
+                ];
+                for (tier, class) in [(1usize, 1usize), (2, 2)] {
+                    let k = scale_of(class);
+                    // tier 1 ahead (+z), tier 2 behind; the parts point away from you so the rows stay apart
+                    let (dir, gap_x, gap_z) = if tier == 1 { (1.0, 1.5, 2.2) } else { (-1.0, 1.5 * k, 2.2 * k) };
+                    for (ri, (name, items)) in rows.iter().enumerate() {
+                        let z = pos.z + dir * (3.0 + ri as f64 * gap_z);
+                        let x0 = pos.x - 3.0 * gap_x;
+                        self.body.signs.push((
+                            V3::new(x0 - gap_x, 0.1, z),
+                            format!("tier {tier} ({}): {name}", crate::body::CLASS_NAME[class]),
+                        ));
+                        for (j, slots) in items.iter().enumerate() {
+                            if *name == "internals" && j > class + 1 {
+                                break;
+                            }
+                            specs.push(Spec { bot: name, ..even(slots, class, r, plain) });
+                            places.push((V3::new(x0 + j as f64 * gap_x, 0.5, z), dir * std::f64::consts::FRAC_PI_2));
+                        }
+                    }
+                }
+            }
             "sizes" => {
                 for class in 0..4 {
                     for (ci, c) in chains.iter().enumerate() {
@@ -409,13 +579,13 @@ impl Sim {
                     worn(even(&["thighL", "shinL", "footL"], 0, r, b("long"))),
                     worn(even(&["shinR", "footR"], 1, e, plain)),
                     // mixed chains: builds, then sizes, then both
-                    Spec { segs: vec![seg("uarmL", 1, r, b("long")), seg("farmL", 1, r, b("plated"))], worn: false },
-                    Spec { segs: vec![seg("uarmL", 0, r, b("strut")), seg("farmL", 1, r, plain)], worn: false },
-                    Spec { segs: vec![seg("uarmL", 0, r, plain), seg("farmL", 2, r, plain)], worn: false },
-                    Spec { segs: vec![seg("thighL", 0, r, b("stub")), seg("shinL", 1, r, b("long")), seg("footL", 0, r, b("plated"))], worn: false },
-                    Spec { segs: vec![seg("thighL", 1, r, plain), seg("shinL", 0, r, b("strut")), seg("footL", 1, e, plain)], worn: false },
-                    Spec { segs: vec![seg("thighL", 0, r, plain), seg("shinL", 2, r, plain), seg("footL", 1, r, plain)], worn: false },
-                    Spec { segs: vec![seg("shinR", 1, e, b("long")), seg("footR", 0, r, b("stub"))], worn: false },
+                    Spec { segs: vec![seg("uarmL", 1, r, b("long")), seg("farmL", 1, r, b("plated"))], worn: false, bot: ty },
+                    Spec { segs: vec![seg("uarmL", 0, r, b("strut")), seg("farmL", 1, r, plain)], worn: false, bot: ty },
+                    Spec { segs: vec![seg("uarmL", 0, r, plain), seg("farmL", 2, r, plain)], worn: false, bot: ty },
+                    Spec { segs: vec![seg("thighL", 0, r, b("stub")), seg("shinL", 1, r, b("long")), seg("footL", 0, r, b("plated"))], worn: false, bot: ty },
+                    Spec { segs: vec![seg("thighL", 1, r, plain), seg("shinL", 0, r, b("strut")), seg("footL", 1, e, plain)], worn: false, bot: ty },
+                    Spec { segs: vec![seg("thighL", 0, r, plain), seg("shinL", 2, r, plain), seg("footL", 1, r, plain)], worn: false, bot: ty },
+                    Spec { segs: vec![seg("shinR", 1, e, b("long")), seg("footR", 0, r, b("stub"))], worn: false, bot: ty },
                     // the envoy's big spares
                     even(&["uarmL", "farmL"], 2, e, plain),
                     even(&["farmR"], 3, e, plain),
@@ -428,14 +598,26 @@ impl Sim {
                 ]);
             }
         }
-        let pos = self.crew[w].f.pos;
+        if which != "yard" {
+            // the racks' limbs as your type has them
+            for sp in &mut specs {
+                sp.segs = sp
+                    .segs
+                    .iter()
+                    .filter_map(|&(s, c, m, bd)| for_type(&[s], ty).first().map(|&t| (t, c, m, bd)))
+                    .collect();
+            }
+            specs.retain(|sp| !sp.segs.is_empty());
+        }
         let robot = robot_grids(self.random());
         let mine = fighter_grids();
         let n = specs.len();
         for (k, sp) in specs.into_iter().enumerate() {
-            let a = k as f64 * 0.47;
-            let rr = 2.4 + 0.11 * k as f64;
-            let at = pos + V3::new(a.cos() * rr, 0.5, a.sin() * rr);
+            let (at, a) = places.get(k).copied().unwrap_or_else(|| {
+                let a = k as f64 * 0.47;
+                let rr = 2.4 + 0.11 * k as f64;
+                (pos + V3::new(a.cos() * rr, 0.5, a.sin() * rr), a)
+            });
             // lying on the floor, pointing out from you
             let lie = crate::math::Q4::from_axis_angle(crate::math::UP, -a)
                 .multiply(crate::math::Q4::from_axis_angle(crate::math::Z, std::f64::consts::FRAC_PI_2));
@@ -448,13 +630,8 @@ impl Sim {
                     Maker::Robot => &robot,
                     Maker::Envoy => &mine,
                 };
-                let mut g = src
-                    .parts()
-                    .into_iter()
-                    .find(|(k, _)| *k == slot)
-                    .map(|(_, g)| g.clone())
-                    .expect("slot");
                 let (kind, side) = kind_of(slot);
+                let mut g = kit::grid(kind, side, maker, src, sp.bot);
                 g.k = scale_of(class);
                 g.form = bd.form(kind);
                 let bottom = {
@@ -470,7 +647,8 @@ impl Sim {
                         rb,
                         SphericalJointBuilder::new()
                             .local_anchor1(at.r())
-                            .local_anchor2(Vector::ZERO),
+                            .local_anchor2(Vector::ZERO)
+                            .contacts_enabled(false), // joined segments overlap at the joint: never push apart
                     );
                 }
                 prev = Some((id, p));
@@ -480,7 +658,8 @@ impl Sim {
                     Maker::Robot => Piece::robot(&t, class),
                     Maker::Envoy => Piece::own(&t, class),
                 }
-                .built(bd);
+                .built(bd)
+                .of(sp.bot, kind);
                 piece.strength *= quirk;
                 piece.hp_max *= 2.0 - quirk;
                 piece.hp = piece.hp_max * if sp.worn { t.worn } else { 1.0 };
@@ -488,7 +667,12 @@ impl Sim {
             }
             self.add_loot(pieces, true);
         }
-        self.say(w, format!("Test rack \"{which}\": {n} parts around you (N for the next rack)"));
+        let msg = if which == "yard" {
+            format!("Parts yard: {n} parts, tier 1 ahead of you, tier 2 behind (N for the next rack)")
+        } else {
+            format!("Test rack \"{which}\": {n} parts around you (N for the next rack)")
+        };
+        self.say(w, msg);
     }
 
     // ================================================================ the construction screen and grafting
@@ -534,13 +718,15 @@ impl Sim {
             .iter()
             .position(|l| Some(l.id) == b.choosing)
             .ok_or("the part is gone")?;
-        // what is there now comes off first
+        let loot = self.body.loot[li].clone();
+        let real = |s: &Sim, node: usize| matches!(s.body.get(w).unwrap().nodes[node].fill, Fill::Part(_));
+        // what is there now comes off first: a limb with the rest of its chain, a torso, hips or head alone
         for &node in into.iter().rev() {
-            if matches!(self.body.get(w).unwrap().nodes[node].fill, Fill::Part(_)) {
-                self.pop_node(w, node, false);
+            if real(self, node) {
+                let core = self.body.get(w).unwrap().nodes[node].job == Job::Core;
+                self.pop_node(w, node, false, !core);
             }
         }
-        let loot = self.body.loot[li].clone();
         let t = self.body.tune.clone();
         let mut filled = Vec::new();
         let at_p = self.parts[loot.pieces[0].2].mid();
@@ -561,15 +747,45 @@ impl Sim {
             self.body.get_mut(w).unwrap().nodes[node].fill = Fill::Part(piece.clone());
             filled.push((node, piece));
         }
-        self.drop_loot(li);
+        // a torso brings the core: the frame takes its size, and every gap with it
+        let root = into.iter().find(|&&n| self.body.get(w).unwrap().nodes[n].parent.is_none()).copied();
+        if let Some(r) = root {
+            let class = filled.iter().find(|(n, _)| *n == r).map(|(_, p)| p.class);
+            let b = self.body.get_mut(w).unwrap();
+            if let Some(c) = class
+                && c != b.class
+            {
+                b.class = c;
+                self.apply_body(w);
+                // a smaller torso: batteries past its room, and internals bigger than it, come out
+                let b = self.body.get(w).unwrap();
+                let out: Vec<usize> = (0..b.nodes.len())
+                    .filter(|&i| b.nodes[i].job == Job::Inner && matches!(&b.nodes[i].fill, Fill::Part(p) if !b.open(i) || p.class > c))
+                    .collect();
+                for i in out {
+                    self.pop_node(w, i, false, false);
+                }
+            }
+        }
+        // a chain longer than the limb it went into: the segments left over stay on the floor, a part of their own
+        let li = self.body.loot.iter().position(|l| l.id == loot.id).expect("the part is still there");
+        let mut taken = self.body.loot.remove(li);
+        let left: Vec<_> = taken.pieces.split_off(into.len());
+        for (_, _, id, _) in taken.pieces {
+            self.drop_part(id);
+        }
+        if !left.is_empty() {
+            self.add_loot(left, loot.rack);
+        }
         self.emit("melt", ev!["pts" => vec![at_p, at_p, at_p], "v" => V3::new(0.0, 2.0, 0.0), "dir" => crate::math::UP, "s" => 6.0]);
         let name = loot.name();
         let b = self.body.get_mut(w).unwrap();
         b.choosing = None;
+        let core = filled.iter().any(|(n, _)| b.nodes[*n].job == Job::Core && b.nodes[*n].kind != "head");
         b.graft = Some(Grafting {
             into: filled,
             t: 0.0,
-            dur: t.graft_time,
+            dur: t.graft_time * if core { t.core_graft } else { 1.0 },
         });
         self.say(w, format!("Grafting the {name}"));
         Ok(())
@@ -579,12 +795,13 @@ impl Sim {
         let g = self.body.get(w)?.graft.as_ref()?;
         Some(((g.t / g.dur).min(1.0), g.into.iter().map(|(n, _)| *n).collect()))
     }
-    /// A part comes off the body whole, with any real parts beyond it, and lies as loot; nano-matter fills the gap.
-    pub fn pop_node(&mut self, w: usize, i: usize, thrown: bool) {
+    /// A part comes off the body whole, with the real parts beyond it down its chain if `follow`, and lies as loot;
+    /// nano-matter fills the gap.
+    pub fn pop_node(&mut self, w: usize, i: usize, thrown: bool, follow: bool) {
         let Some(b) = self.body.get(w).cloned() else { return };
         let mut chain = vec![i];
         let mut at = i;
-        loop {
+        while follow {
             let next = b.children(at).find(|&c| matches!(b.nodes[c].fill, Fill::Part(_)));
             match next {
                 Some(c) => {
@@ -602,10 +819,20 @@ impl Sim {
         for &node in &chain {
             let n = &b.nodes[node];
             let Fill::Part(piece) = &n.fill else { continue };
-            let Some(id) = self.crew[w].f.parts.get(n.slot) else { continue };
-            let (g, p, q) = {
-                let part = &self.parts[id];
-                (part.grid.clone(), part.p, part.q)
+            let fid = self.crew[w].f.parts.get(n.slot);
+            let (g, p, q) = match fid {
+                Some(id) => {
+                    let part = &self.parts[id];
+                    (part.grid.clone(), part.p, part.q)
+                }
+                None => {
+                    // an internal, never drawn on the body: its own model, out of the chest
+                    let mut g = kit::grid(n.kind, 0.0, piece.maker, &fighter_grids(), "");
+                    g.k = scale_of(piece.class);
+                    let chest = self.crew[w].f.parts.get("torso").map(|t| (self.parts[t].p, self.parts[t].q));
+                    let (p, q) = chest.unwrap_or((self.crew[w].f.pos + V3::new(0.0, 1.3, 0.0), crate::math::Q4::IDENTITY));
+                    (g, p + V3::new(0.0, 0.35 * b.size(), 0.0), q)
+                }
             };
             let lid = self.throw_part(g, p, q, v);
             if let Some(pid) = prev {
@@ -616,13 +843,16 @@ impl Sim {
                     rb,
                     SphericalJointBuilder::new()
                         .local_anchor1(at.r())
-                        .local_anchor2(Vector::ZERO),
+                        .local_anchor2(Vector::ZERO)
+                        .contacts_enabled(false), // joined segments overlap at the joint: never push apart
                 );
             }
             prev = Some(lid);
             pieces.push((n.kind, n.side, lid, piece.clone()));
             let k = b.size();
-            self.set_grid(id, Self::nano(n.slot, k));
+            if let Some(id) = fid {
+                self.set_grid(id, Self::nano(n.kind, n.side, k));
+            }
             self.body.get_mut(w).unwrap().nodes[node].fill = Fill::Liquid;
         }
         if pieces.is_empty() {
@@ -688,7 +918,10 @@ impl Sim {
         let draw = b.draw(&t);
         let blows = stamp.wrapping_sub(b.seen_stamp).min(4);
         b.seen_stamp = stamp;
-        b.power = (b.power + (t.power_regen - draw) * dt - blows as f64 * t.swing_cost).clamp(0.0, 1.0);
+        // the store as a share of what the batteries hold: the plant fills it, the parts and blows drain it
+        let store = b.store(&t);
+        let regen = b.regen(&t);
+        b.power = (b.power + ((regen - draw) * dt - blows as f64 * t.swing_cost) / store).clamp(0.0, 1.0);
         // hits taken: wear on the part struck, and an oversized coupling may let go
         let new_hits = if hits >= b.seen_hits { hits - b.seen_hits } else { 0 };
         b.seen_hits = hits;
@@ -711,7 +944,7 @@ impl Sim {
         for _ in 0..new_hits {
             let b = self.body.get(w).unwrap();
             let pool: Vec<(usize, f64)> = (0..b.nodes.len())
-                .filter(|&i| b.nodes[i].job != Job::Core && matches!(b.nodes[i].fill, Fill::Part(_)))
+                .filter(|&i| !matches!(b.nodes[i].job, Job::Core | Job::Inner) && matches!(b.nodes[i].fill, Fill::Part(_)))
                 .map(|i| {
                     let wgt = if b.nodes[i].job == Job::Arm { 2.0 } else { 1.0 } * if b.oversized(i) { 2.0 } else { 1.0 };
                     (i, wgt)
@@ -740,7 +973,7 @@ impl Sim {
                 false
             };
             if gone {
-                self.pop_node(w, hit, true);
+                self.pop_node(w, hit, true, true);
             }
         }
     }
@@ -769,6 +1002,231 @@ mod tests {
         s.step_body(n as f64 * crate::core::DT);
     }
 
+    /// Grafts the first loose part of this kind and class into a slot, at once (the graft's seconds skipped), then
+    /// checks the fighter has a part for every slot of the tree and no other, and lets it stand a moment.
+    fn graft(s: &mut Sim, kind: &str, class: usize, slot: &str) {
+        let li = s
+            .body
+            .loot
+            .iter()
+            .position(|l| {
+                let p = &l.pieces[0].3;
+                let ty = s.body_of(0).unwrap().plan;
+                l.pieces[0].0 == kind && p.class == class && (p.bot.is_empty() || p.bot == ty)
+            })
+            .unwrap_or_else(|| panic!("no loose {kind} of class {class} for this type"));
+        let id = s.body.loot[li].id;
+        s.body.get_mut(0).unwrap().choosing = Some(id);
+        let node = s.body_of(0).unwrap().slot(slot).unwrap_or_else(|| panic!("no slot {slot}"));
+        s.start_graft(0, node).unwrap_or_else(|e| panic!("{kind} into {slot}: {e}"));
+        s.body.get_mut(0).unwrap().graft = None;
+        let b = s.body_of(0).unwrap();
+        let mut slots: Vec<&str> = b.nodes.iter().filter(|n| n.job != crate::body::Job::Inner).map(|n| n.slot).collect();
+        let mut parts: Vec<&str> = s.crew[0].f.parts.iter().map(|(n, _)| n).collect();
+        slots.sort();
+        parts.sort();
+        assert_eq!(slots, parts, "after {kind} into {slot}");
+        run(s, 40);
+        assert!(s.crew[0].f.up, "fell over after {kind} into {slot}");
+    }
+    /// Walks it forward a second, then knocks it down and lets it get up: everything stays finite and it stands
+    /// again. Returns how far its feet got (the spider's own feet, if it has them).
+    fn walk_and_fall(s: &mut Sim) -> f64 {
+        let root = s.crew[0].f.root;
+        let start = s.crew[0].f.pos;
+        let feet0: Vec<crate::math::V3> = s.body_of(0).unwrap().feet.iter().map(|f| f.1.p).collect();
+        for _ in 0..120 {
+            s.world.bodies[root].set_linvel(rapier3d::prelude::Vector::new(0.0, 0.0, 2.0), true);
+            s.bind(0);
+            s.step();
+            s.events.clear();
+        }
+        let moved = (s.crew[0].f.pos - start).length();
+        assert!(moved > 1.0, "it did not move ({moved:.2} m)");
+        let feet1: Vec<crate::math::V3> = s.body_of(0).unwrap().feet.iter().map(|f| f.1.p).collect();
+        let stepped = feet0.iter().zip(&feet1).map(|(a, b)| (*a - *b).length()).fold(0.0, f64::max);
+        s.bind(0);
+        s.fall();
+        run(s, 900);
+        let f = &s.crew[0].f;
+        assert!(f.up, "it did not get up");
+        for (n, id) in f.parts.iter() {
+            assert!(s.parts[id].p.y.is_finite(), "{n} is not finite");
+        }
+        stepped
+    }
+
+    /// The yard's loose parts settle on the floor and lie still: nothing keeps jumping about on its own.
+    #[test]
+    fn the_yard_lies_still() {
+        let mut s = Sim::new(Cfg {
+            mobs: 0,
+            foe: "none".into(),
+            ..Cfg::default()
+        });
+        s.start_body(0);
+        s.drop_rack(0, "yard");
+        run(&mut s, 600);
+        let mut worst = (0.0f64, String::new());
+        for _ in 0..240 {
+            s.bind(0);
+            s.step();
+            s.events.clear();
+            for l in &s.body.loot {
+                for (k, _, id, p) in &l.pieces {
+                    let rb = s.parts[*id].rb.unwrap();
+                    let b = &s.world.bodies[rb];
+                    let v = crate::math::V3::from(b.linvel()).length() + 0.3 * crate::math::V3::from(b.angvel()).length();
+                    if v > worst.0 {
+                        worst = (v, format!("class {} {k}", p.class));
+                    }
+                }
+            }
+        }
+        for l in &s.body.loot {
+            for (k, _, id, p) in &l.pieces {
+                let rb = s.parts[*id].rb.unwrap();
+                let b = &s.world.bodies[rb];
+                let v = crate::math::V3::from(b.linvel()).length();
+                if v > 1.0 {
+                    eprintln!("{} {k} class {} rack {} at {:?} v {:.1} n {}", l.id, p.class, l.rack, s.parts[*id].p, v, l.pieces.len());
+                }
+            }
+        }
+        assert!(worst.0 < 0.3, "still moving after 5 s: {} at {:.2}", worst.1, worst.0);
+    }
+
+    /// The parts yard, for each bot type: started small as that type, then every part of a medium bot of the type
+    /// grafted (torso first, so the frame grows and nothing is oversized), then the same large. Every step the fighter
+    /// keeps a part for each slot and none else, walks, falls and gets up.
+    #[test]
+    fn rebuild_each_bot_type_from_the_yard() {
+        for (ty, hips, limbs) in [
+            ("upright", "pelvis", &[("thigh", "thighL"), ("thigh", "thighR")][..]),
+            ("tracked", "tracks", &[("tread", "treadL"), ("tread", "treadR")][..]),
+            (
+                "spider",
+                "hub",
+                &[("sleg", "slegL1"), ("sleg", "slegL2"), ("sleg", "slegL3"), ("sleg", "slegR1"), ("sleg", "slegR2"), ("sleg", "slegR3")][..],
+            ),
+        ] {
+            let mut s = Sim::new(Cfg {
+                mobs: 0,
+                foe: "none".into(),
+                ..Cfg::default()
+            });
+            s.start_body(0);
+            s.start_as(0, ty);
+            assert_eq!(s.body_of(0).unwrap().hips(), hips, "{ty}");
+            s.drop_rack(0, "yard");
+            assert_eq!(s.body.loot.len(), 57, "two tiers of 7 upright, 7 tracked, 11 spider parts and the internals");
+            assert_eq!(s.body.signs.len(), 8);
+            for class in [1, 2] {
+                for &(kind, slot) in [("torso", "torso"), ("head", "head"), (hips, "pelvis"), ("uarm", "uarmL"), ("uarm", "uarmR")]
+                    .iter()
+                    .chain(limbs)
+                {
+                    graft(&mut s, kind, class, slot);
+                }
+                for c in 1..=class + 1 {
+                    graft(&mut s, "cell", class, &format!("cell{c}"));
+                }
+                graft(&mut s, "plant", class, "plant");
+                let b = s.body_of(0).unwrap();
+                assert_eq!(b.class, class, "{ty}: the torso brings the frame's size");
+                for n in b.nodes.iter().enumerate().filter(|(i, _)| b.open(*i)).map(|(_, n)| n) {
+                    assert!(matches!(&n.fill, Fill::Part(p) if p.class == class), "{ty}: {} is not class {class}", n.slot);
+                }
+                assert_eq!(b.n_oversized(), 0);
+                let stepped = walk_and_fall(&mut s);
+                if ty == "spider" {
+                    assert!(stepped > 0.5, "the spider's feet did not step ({stepped:.2} m)");
+                }
+            }
+            // the hips of another type never couple
+            let other = if hips == "hub" { "tracks" } else { "hub" };
+            let li = s.body.loot.iter().position(|l| l.pieces[0].0 == other).unwrap();
+            s.body.get_mut(0).unwrap().choosing = Some(s.body.loot[li].id);
+            assert!(s.graft_options(0).is_empty(), "{ty} took {other}");
+            s.close_graft(0);
+        }
+    }
+
+    /// The power plant and the batteries, inside the torso: a small bot's store and refill are what they always
+    /// were; a medium battery will not fit in a small torso; a medium torso has room for two, and with medium
+    /// batteries and plant the bot stores more and refills faster.
+    #[test]
+    fn internals_set_the_power() {
+        let mut s = Sim::new(Cfg {
+            mobs: 0,
+            foe: "none".into(),
+            ..Cfg::default()
+        });
+        s.start_body(0);
+        let t = s.body.tune.clone();
+        let b = s.body_of(0).unwrap();
+        assert_eq!((b.room(), b.store(&t), b.regen(&t)), (1, t.cell_store, t.power_regen));
+        s.drop_rack(0, "yard");
+        let cell = s.body.loot.iter().find(|l| l.pieces[0].0 == "cell" && l.pieces[0].3.class == 1).unwrap().id;
+        s.body.get_mut(0).unwrap().choosing = Some(cell);
+        let opts = s.graft_options(0);
+        assert_eq!(opts.len(), 4, "four battery sockets: {opts:?}");
+        assert!(opts.iter().all(|(_, r)| r.is_err()), "a medium battery in a small torso: {opts:?}");
+        s.close_graft(0);
+        graft(&mut s, "torso", 1, "torso");
+        assert_eq!(s.body_of(0).unwrap().room(), 2);
+        let (store0, regen0) = (s.body_of(0).unwrap().store(&t), s.body_of(0).unwrap().regen(&t));
+        graft(&mut s, "cell", 1, "cell1");
+        graft(&mut s, "cell", 1, "cell2");
+        graft(&mut s, "plant", 1, "plant");
+        let b = s.body_of(0).unwrap();
+        assert!(b.store(&t) > store0 * 2.0, "{} vs {store0}", b.store(&t));
+        assert!(b.regen(&t) > regen0 * 1.3, "{} vs {regen0}", b.regen(&t));
+        // the old small battery and plant lie on the floor, made for any type
+        assert!(s.body.loot.iter().any(|l| l.pieces[0].0 == "cell" && l.pieces[0].3.class == 0 && l.pieces[0].3.bot.is_empty()));
+        assert!(s.body.loot.iter().any(|l| l.pieces[0].0 == "plant" && l.pieces[0].3.class == 0));
+        // back to a small torso: the second battery has no room and comes out
+        let n = s.body.loot.len();
+        let id = s.body.loot.iter().find(|l| l.pieces[0].0 == "torso" && l.pieces[0].3.class == 0).expect("the old small torso").id;
+        s.body.get_mut(0).unwrap().choosing = Some(id);
+        let at = s.body_of(0).unwrap().slot("torso").unwrap();
+        s.start_graft(0, at).unwrap();
+        let b = s.body_of(0).unwrap();
+        assert_eq!(b.room(), 1);
+        assert!(s.body.loot.len() > n, "a battery came out");
+    }
+
+    /// Each type of bot has its own gear: a spider's arm will not couple on an upright bot, an upright's arm not on a
+    /// spider; a head couples on any type, whoever it came off.
+    #[test]
+    fn gear_is_locked_to_its_type() {
+        let mut s = Sim::new(Cfg {
+            mobs: 0,
+            foe: "none".into(),
+            ..Cfg::default()
+        });
+        s.start_body(0);
+        s.start_as(0, "spider");
+        s.drop_rack(0, "yard");
+        let pick = |s: &mut Sim, kind: &str, bot: &str| {
+            let l = s.body.loot.iter().find(|l| l.pieces[0].0 == kind && l.pieces[0].3.class == 1 && l.pieces[0].3.bot == bot).unwrap();
+            s.body.get_mut(0).unwrap().choosing = Some(l.id);
+            s.graft_options(0)
+        };
+        let opts = pick(&mut s, "uarm", "upright");
+        assert_eq!(opts.len(), 2, "both arm couplings are listed: {opts:?}");
+        assert!(opts.iter().all(|(_, r)| r.as_ref().is_err_and(|e| e.contains("upright"))), "{opts:?}");
+        let opts = pick(&mut s, "uarm", "spider");
+        assert!(opts.iter().all(|(_, r)| r.is_ok()), "{opts:?}");
+        let heads: Vec<u32> = s.body.loot.iter().filter(|l| l.pieces[0].0 == "head").map(|l| l.id).collect();
+        assert!(heads.len() >= 3 && s.body.loot.iter().filter(|l| l.pieces[0].0 == "head").all(|l| l.pieces[0].3.bot.is_empty()));
+        s.body.get_mut(0).unwrap().choosing = Some(heads[0]);
+        assert!(s.graft_options(0).iter().all(|(_, r)| r.is_ok()), "a head fits any type");
+        // the spider's own parts are its own colours, not the upright's
+        let farm = s.crew[0].f.parts.get("farmL").unwrap();
+        assert!(!s.parts[farm].grid.mat.contains(&crate::voxels::MAT::BONE), "the spider's arm is painted as a spider's");
+        s.close_graft(0);
+    }
     /// The envoy starts small with nano-matter gaps, stands and walks at its size.
     #[test]
     fn starts_small_with_gaps() {
@@ -796,7 +1254,7 @@ mod tests {
         let z = s.mobs.live[0];
         s.sever_mob(z, "farmL", crate::math::V3::new(1.0, 0.0, 0.0));
         assert_eq!(s.body.loot.len(), 1, "the forearm should lie as loot");
-        assert!(s.body.loot[0].name().contains("medium robot forearm"), "{}", s.body.loot[0].name());
+        assert!(s.body.loot[0].name().contains("medium upright robot forearm"), "{}", s.body.loot[0].name());
         // stand by it
         let p = s.parts[s.body.loot[0].pieces[0].2].p;
         let root = s.crew[0].f.root;

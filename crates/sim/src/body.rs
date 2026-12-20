@@ -1,9 +1,15 @@
 //! The envoy's body as a tree of parts joined at couplings, growing from the core in the chest (design doc:
 //! Progression 2 "Size, shape and look", 5 "Fitting"; Technical "Bodies and animation").
 //!
-//! The tree is the body. A body plan is only a preset: which couplings exist, where they sit, and which of today's
-//! pose slots (the fighter's procedural pose, `pose_fighter`) each node drives. The biped is the first plan; nothing
-//! here counts limbs or assumes two arms, so other plans only add presets.
+//! The tree is the body. Three types of bot, chosen at the start (`TYPES`): upright (a pelvis and two legs), tracked
+//! (a track base and two treads) and spider (a hub and six legs), each with a torso, head and two arms. Each type has
+//! its own gear: a part couples only where its own kind goes, on a bot of the type it was made for (`Piece::bot`).
+//! Only heads and the internals are made for any type.
+//!
+//! Internals sit inside the torso (`Job::Inner`): a power plant, which sets how fast the power store refills, and
+//! batteries, which set how much it holds. A torso has room for one battery per size class from small (one) up;
+//! sockets past its room are closed (`Body::open`). An internal never sits in a torso smaller than itself, is not
+//! drawn, and only comes out when something replaces it.
 //!
 //! Every gap in the tree holds nano-matter (`Fill::Liquid`): a weak stand-in that does the part's job badly but
 //! rebuilds itself. A real part (`Fill::Part`) beats it at its job, never heals, and can be knocked off.
@@ -30,8 +36,8 @@ pub fn scale_of(class: usize) -> f64 {
 pub struct Tune {
     /// the frame's size class at the start (0 small)
     pub start_class: usize,
-    /// pose slots that start as nano-matter gaps
-    pub start_gaps: Vec<&'static str>,
+    /// pose slots that start as nano-matter gaps, by bot type
+    pub start_gaps: Vec<(&'static str, Vec<&'static str>)>,
 
     /// strength of a nano-matter stand-in against a small builders' part (1)
     pub liquid_strength: f64,
@@ -70,8 +76,10 @@ pub struct Tune {
 
     /// durability a hit takes from the part it lands on
     pub hit_wear: f64,
-    /// the power store: refill per second, cost of each blow, what each part and gap draws per second
+    /// the power store: refill per second from a plain small power plant, what a plain small battery holds (1 is
+    /// the whole bar of a small bot), cost of each blow, what each part and gap draws per second
     pub power_regen: f64,
+    pub cell_store: f64,
     pub swing_cost: f64,
     pub part_draw: f64,
     pub liquid_draw: f64,
@@ -89,6 +97,15 @@ pub struct Tune {
     pub builds: Vec<Build>,
     /// a worn part (test rack) starts with this much of its durability
     pub worn: f64,
+
+    /// a torso or hips takes this many times as long to graft (the core moves, or the whole underside)
+    pub core_graft: f64,
+    /// on a track base: walking speed and turning, against legs
+    pub track_speed: f64,
+    pub track_turn: f64,
+    /// on a spider hub: walking speed and turning, against two legs
+    pub spider_speed: f64,
+    pub spider_turn: f64,
 }
 
 /// A part's build: its shape and what that shape does, against the plain part of its kind and class.
@@ -122,7 +139,8 @@ impl Build {
         let (l, g) = (self.len, self.girth);
         match kind {
             "foot" => [g, g.sqrt(), l],
-            "uarm" | "farm" | "thigh" | "shin" => [g, l, g],
+            "tread" => [g, g.sqrt(), l],
+            "uarm" | "farm" | "thigh" | "shin" | "sleg" | "stip" => [g, l, g],
             _ => [g, 1.0, g],
         }
     }
@@ -132,7 +150,11 @@ impl Default for Tune {
     fn default() -> Tune {
         Tune {
             start_class: 0,
-            start_gaps: vec!["farmR", "shinL"],
+            start_gaps: vec![
+                ("upright", vec!["farmR", "shinL"]),
+                ("tracked", vec!["farmR", "treadL"]),
+                ("spider", vec!["farmR", "stipL1", "slegR3"]),
+            ],
             liquid_strength: 0.5,
             own_strength: 1.0,
             own_durability: 8.0,
@@ -153,6 +175,7 @@ impl Default for Tune {
             limp: 0.06,
             hit_wear: 1.0,
             power_regen: 0.3,
+            cell_store: 1.0,
             swing_cost: 0.12,
             part_draw: 0.004,
             liquid_draw: 0.012,
@@ -172,6 +195,11 @@ impl Default for Tune {
                 Build { name: "stub", len: 0.75, girth: 1.2, strength: 1.15, durability: 1.3, draw: 0.9, turn: 1.0 },
             ],
             worn: 0.25,
+            core_graft: 2.0,
+            track_speed: 1.3,
+            track_turn: 0.65,
+            spider_speed: 0.95,
+            spider_turn: 1.3,
         }
     }
 }
@@ -196,6 +224,8 @@ pub struct Piece {
     /// fitted by nano-matter in the field (gets the graft boosts once)
     pub grafted: bool,
     pub build: Build,
+    /// the type of bot it was made for (TYPES); "" for any (heads)
+    pub bot: &'static str,
 }
 
 impl Piece {
@@ -210,7 +240,13 @@ impl Piece {
             hp_max: hp,
             grafted: false,
             build: Build::PLAIN,
+            bot: "",
         }
+    }
+    /// The same part, made for this type of bot ("" any). A head is made for any type, whatever it came off.
+    pub fn of(mut self, bot: &'static str, kind: &str) -> Piece {
+        self.bot = if shared(kind) { "" } else { bot };
+        self
     }
     /// A zombie's part, as it was on the robot.
     pub fn robot(t: &Tune, class: usize) -> Piece {
@@ -223,6 +259,7 @@ impl Piece {
             hp_max: hp,
             grafted: false,
             build: Build::PLAIN,
+            bot: "",
         }
     }
     /// The same part in another build.
@@ -260,13 +297,18 @@ pub enum Job {
     Core,
     Arm,
     Leg,
+    /// inside the torso: the power plant and batteries
+    Inner,
 }
 
 /// One coupling and what is in it.
 #[derive(Clone, Debug)]
 pub struct Node {
-    /// the shape of part that couples here: torso, pelvis, head, uarm, farm, thigh, shin, foot
+    /// the kind of part that couples here: torso, pelvis, hub, tracks, head, uarm, farm, thigh, shin, foot, sleg, stip,
+    /// tread
     pub kind: &'static str,
+    /// which one of its kind on the parent: "", "L", "R", "L1".."R3" (a spider's legs, front to back)
+    pub sfx: &'static str,
     pub job: Job,
     pub parent: Option<usize>,
     /// +1 left, -1 right, 0 on the middle line (front view: the player's left is the screen's right)
@@ -297,6 +339,18 @@ pub struct Body {
     pub seen_hits: u32,
     /// the latest thing worth saying, and when
     pub note: Option<(String, f64)>,
+    /// where each spider foot stands or is stepping to (posed by crate::plans)
+    pub feet: Vec<(&'static str, Foot)>,
+}
+
+/// A foot of a many-legged body: planted where it is, or stepping from one place to another.
+#[derive(Clone, Copy, Debug)]
+pub struct Foot {
+    pub p: crate::math::V3,
+    pub from: crate::math::V3,
+    pub to: crate::math::V3,
+    /// 0..1 through a step; 1 planted
+    pub t: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -322,14 +376,7 @@ pub struct Loot {
 impl Loot {
     pub fn name(&self) -> String {
         let p = &self.pieces[0];
-        let what = match self.pieces[0].0 {
-            "uarm" => "arm",
-            "farm" => "forearm",
-            "thigh" => "leg",
-            "shin" => "shin",
-            "foot" => "foot",
-            k => k,
-        };
+        let what = what_of(self.pieces[0].0);
         let who = match p.3.maker {
             Maker::Robot => "robot",
             Maker::Envoy => "envoy",
@@ -346,7 +393,8 @@ impl Loot {
         } else {
             ""
         };
-        format!("{worn}{} {who} {build}{what}{mixed}", CLASS_NAME[p.3.class])
+        let bot = if p.3.bot.is_empty() { String::new() } else { format!("{} ", p.3.bot) };
+        format!("{worn}{} {bot}{who} {build}{what}{mixed}", CLASS_NAME[p.3.class])
     }
 }
 
@@ -360,6 +408,10 @@ pub struct Bodies {
     pub next: u32,
     /// how many test racks have been dropped (they take turns)
     pub rack: usize,
+    /// labels the last rack laid on the floor: where, and what they say
+    pub signs: Vec<(crate::math::V3, String)>,
+    /// the type of bot a new body starts as (TYPES)
+    pub start_type: &'static str,
 }
 
 impl Bodies {
@@ -371,63 +423,154 @@ impl Bodies {
     }
 }
 
-/// The kind of segment a pose slot or robot part name stands for, and its side: "farmR" -> ("farm", -1).
-pub fn kind_of(slot: &str) -> (&'static str, f64) {
-    let side = if slot.ends_with('L') {
+/// Every part kind there is.
+pub const KINDS: [&str; 15] = [
+    "torso", "pelvis", "hub", "tracks", "head", "uarm", "farm", "thigh", "shin", "foot", "sleg", "stip", "tread",
+    "plant", "cell",
+];
+
+/// The bot types, and the hips that make each.
+pub const TYPES: [(&str, &str); 3] = [("upright", "pelvis"), ("tracked", "tracks"), ("spider", "hub")];
+
+/// Every pose slot any type has: the upright's thirteen (the fighter's parts as the JS named them), a spider's six
+/// legs of two segments, and two treads.
+pub const SLOTS: [&str; 32] = [
+    "pelvis", "torso", "head", "uarmL", "uarmR", "farmL", "farmR", "thighL", "thighR", "shinL", "shinR", "footL", "footR",
+    "slegL1", "slegL2", "slegL3", "slegR1", "slegR2", "slegR3", "stipL1", "stipL2", "stipL3", "stipR1", "stipR2",
+    "stipR3", "treadL", "treadR", "plant", "cell1", "cell2", "cell3", "cell4",
+];
+
+/// What a part is called on screen.
+pub fn what_of(kind: &str) -> &'static str {
+    match kind {
+        "torso" => "torso",
+        "pelvis" => "hips",
+        "hub" => "spider hub",
+        "tracks" => "track base",
+        "head" => "head",
+        "uarm" => "arm",
+        "farm" => "forearm",
+        "thigh" => "leg",
+        "shin" => "shin",
+        "foot" => "foot",
+        "sleg" => "spider leg",
+        "stip" => "spider shin",
+        "tread" => "tread",
+        "plant" => "power plant",
+        "cell" => "battery",
+        _ => "part",
+    }
+}
+
+/// What a kind of part was made to do.
+pub fn job_of(kind: &str) -> Job {
+    match kind {
+        "uarm" | "farm" => Job::Arm,
+        "thigh" | "shin" | "foot" | "sleg" | "stip" | "tread" => Job::Leg,
+        "plant" | "cell" => Job::Inner,
+        _ => Job::Core,
+    }
+}
+
+/// What every type of bot can take: parts made for no one type.
+pub fn shared(kind: &str) -> bool {
+    matches!(kind, "head" | "plant" | "cell")
+}
+
+/// The pose slot of a part of this kind in this place (any hips drive the pelvis slot).
+pub fn slot_of(kind: &str, sfx: &str) -> &'static str {
+    let base = match kind {
+        "hub" | "tracks" => "pelvis",
+        k => k,
+    };
+    let name = format!("{base}{sfx}");
+    SLOTS.iter().copied().find(|s| *s == name).unwrap_or_else(|| panic!("no slot {name}"))
+}
+
+fn side_of(sfx: &str) -> f64 {
+    if sfx.starts_with('L') {
         1.0
-    } else if slot.ends_with('R') {
+    } else if sfx.starts_with('R') {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
+/// One coupling a part carries: the kind of part made for it, which one, and where it sits on a front view of the
+/// body (metres at medium size, x to the body's left, y up).
+#[derive(Clone, Copy, Debug)]
+pub struct Coupling {
+    pub kind: &'static str,
+    pub sfx: &'static str,
+    pub at: [f64; 2],
+}
+
+/// The couplings a part of this kind carries, in this place (`sfx` is its own: an upper arm's forearm is on the
+/// same side), on a bot whose hips are `hips`.
+pub fn couplings(kind: &str, sfx: &'static str, hips: &'static str) -> Vec<Coupling> {
+    let c = |kind, sfx, x: f64, y: f64| Coupling { kind, sfx, at: [x, y] };
+    let s = side_of(sfx);
+    match kind {
+        "torso" => vec![
+            c("head", "", 0.0, 1.98),
+            c(hips, "", 0.0, 1.02),
+            c("uarm", "L", 0.47, 1.62),
+            c("uarm", "R", -0.47, 1.62),
+            // inside: the power plant, and room for up to four batteries
+            c("plant", "", 0.0, 1.56),
+            c("cell", "1", 0.13, 1.36),
+            c("cell", "2", -0.13, 1.36),
+            c("cell", "3", 0.13, 1.2),
+            c("cell", "4", -0.13, 1.2),
+        ],
+        "uarm" => vec![c("farm", sfx, s * 0.6, 1.17)],
+        "pelvis" => vec![c("thigh", "L", 0.15, 0.96), c("thigh", "R", -0.15, 0.96)],
+        "thigh" => vec![c("shin", sfx, s * 0.17, 0.5)],
+        "shin" => vec![c("foot", sfx, s * 0.19, 0.08)],
+        "hub" => ["L1", "L2", "L3", "R1", "R2", "R3"]
+            .into_iter()
+            .map(|n| {
+                let j = n[1..].parse::<f64>().unwrap_or(1.0) - 1.0;
+                c("sleg", n, side_of(n) * (0.3 + 0.17 * j), 0.98 - 0.05 * j)
+            })
+            .collect(),
+        "sleg" => {
+            let j = sfx.get(1..).and_then(|d| d.parse::<f64>().ok()).unwrap_or(1.0) - 1.0;
+            vec![c("stip", sfx, s * (0.62 + 0.2 * j), 0.3)]
+        }
+        "tracks" => vec![c("tread", "L", 0.3, 0.18), c("tread", "R", -0.3, 0.18)],
+        _ => Vec::new(),
+    }
+}
+
+/// The kind of segment a pose slot or robot part name stands for, and its side: "farmR" -> ("farm", -1),
+/// "slegL2" -> ("sleg", 1).
+pub fn kind_of(slot: &str) -> (&'static str, f64) {
+    let bare = slot.trim_end_matches(|c: char| c.is_ascii_digit());
+    let side = if bare.ends_with('L') {
+        1.0
+    } else if bare.ends_with('R') {
         -1.0
     } else {
         0.0
     };
-    let base = slot.trim_end_matches(['L', 'R']);
-    let k = ["torso", "pelvis", "head", "uarm", "farm", "thigh", "shin", "foot"]
-        .into_iter()
-        .find(|k| *k == base)
-        .unwrap_or("torso");
+    let base = bare.trim_end_matches(['L', 'R']);
+    let k = KINDS.into_iter().find(|k| *k == base).unwrap_or("torso");
     (k, side)
 }
 
 impl Body {
-    /// The biped plan: torso (with the core) at the root; head, two arms and the pelvis on it; two legs on the
-    /// pelvis. Every part the envoy's own, small, except the gaps.
-    pub fn biped(t: &Tune) -> Body {
-        let mut nodes: Vec<Node> = Vec::new();
-        let mut add = |kind: &'static str, job, parent, side: f64, at: [f64; 2], slot: &'static str| {
-            nodes.push(Node {
-                kind,
-                job,
-                parent,
-                side,
-                at,
-                slot,
-                fill: if t.start_gaps.contains(&slot) {
-                    Fill::Liquid
-                } else {
-                    Fill::Part(Piece::own(t, t.start_class))
-                },
-            });
-            nodes.len() - 1
-        };
-        let torso = add("torso", Job::Core, None, 0.0, [0.0, 1.45], "torso");
-        add("head", Job::Core, Some(torso), 0.0, [0.0, 1.98], "head");
-        let pelvis = add("pelvis", Job::Core, Some(torso), 0.0, [0.0, 1.02], "pelvis");
-        for (s, n) in [(1.0, "L"), (-1.0, "R")] {
-            let (u, f, th, sh, ft) = if n == "L" {
-                ("uarmL", "farmL", "thighL", "shinL", "footL")
-            } else {
-                ("uarmR", "farmR", "thighR", "shinR", "footR")
-            };
-            let ua = add("uarm", Job::Arm, Some(torso), s, [s * 0.47, 1.62], u);
-            add("farm", Job::Arm, Some(ua), s, [s * 0.6, 1.17], f);
-            let tg = add("thigh", Job::Leg, Some(pelvis), s, [s * 0.15, 0.96], th);
-            let sn = add("shin", Job::Leg, Some(tg), s, [s * 0.17, 0.5], sh);
-            add("foot", Job::Leg, Some(sn), s, [s * 0.19, 0.08], ft);
-        }
-        Body {
-            plan: "biped",
+    /// A bot of this type (TYPES; anything else is upright): the torso (with the core) at the root, head, two arms
+    /// and the type's hips on it, the hips' legs or treads on them. Every part the envoy's own, at the starting
+    /// size, except the type's gaps.
+    pub fn of_type(t: &Tune, ty: &str) -> Body {
+        let (ty, hips) = TYPES.iter().copied().find(|(n, _)| *n == ty).unwrap_or(TYPES[0]);
+        let gaps = t.start_gaps.iter().find(|(n, _)| *n == ty).map_or(&[][..], |(_, g)| &g[..]);
+        let mut b = Body {
+            plan: ty,
             class: t.start_class,
-            nodes,
+            nodes: Vec::new(),
             power: 1.0,
             choosing: None,
             graft: None,
@@ -435,9 +578,75 @@ impl Body {
             seen_stamp: 0,
             seen_hits: 0,
             note: None,
-        }
+            feet: Vec::new(),
+        };
+        let room = 1 + t.start_class;
+        let fill = |slot: &str, kind: &'static str| {
+            // battery sockets past a small torso's room stay closed (nano-matter, unused)
+            let closed = kind == "cell" && slot[4..].parse::<usize>().unwrap_or(1) > room;
+            if gaps.contains(&slot) || closed {
+                Fill::Liquid
+            } else {
+                Fill::Part(Piece::own(t, t.start_class).of(ty, kind))
+            }
+        };
+        b.grow(None, Coupling { kind: "torso", sfx: "", at: [0.0, 1.45] }, hips, &fill);
+        b
+    }
+    /// The upright bot (`of_type`).
+    pub fn biped(t: &Tune) -> Body {
+        Body::of_type(t, "upright")
     }
 
+    /// Adds a node of this kind and, behind it, every coupling it carries, each filled as `fill` says by slot.
+    fn grow(&mut self, parent: Option<usize>, c: Coupling, hips: &'static str, fill: &dyn Fn(&str, &'static str) -> Fill) -> usize {
+        let slot = slot_of(c.kind, c.sfx);
+        self.nodes.push(Node {
+            kind: c.kind,
+            sfx: c.sfx,
+            job: job_of(c.kind),
+            parent,
+            side: side_of(c.sfx),
+            at: c.at,
+            slot,
+            fill: fill(slot, c.kind),
+        });
+        let i = self.nodes.len() - 1;
+        for k in couplings(c.kind, c.sfx, hips) {
+            self.grow(Some(i), k, hips, fill);
+        }
+        i
+    }
+
+    /// How many batteries the torso has room for: one a size class from small.
+    pub fn room(&self) -> usize {
+        1 + self.slot("torso").map_or(self.class, |i| self.class_at(i))
+    }
+    /// Whether node i is in use: every coupling is, but a battery socket past the torso's room.
+    pub fn open(&self, i: usize) -> bool {
+        let n = &self.nodes[i];
+        n.kind != "cell" || n.sfx.parse::<usize>().unwrap_or(1) <= self.room()
+    }
+    /// What the power plant puts into the store a second.
+    pub fn regen(&self, t: &Tune) -> f64 {
+        (0..self.nodes.len())
+            .filter(|&i| self.nodes[i].kind == "plant")
+            .map(|i| t.power_regen * self.strength(i, t))
+            .sum()
+    }
+    /// How much the batteries hold.
+    pub fn store(&self, t: &Tune) -> f64 {
+        let s: f64 = (0..self.nodes.len())
+            .filter(|&i| self.nodes[i].kind == "cell" && self.open(i))
+            .map(|i| t.cell_store * self.strength(i, t))
+            .sum();
+        s.max(0.1)
+    }
+
+    /// The kind of part in the hips: pelvis, hub or tracks.
+    pub fn hips(&self) -> &'static str {
+        self.slot("pelvis").map_or("pelvis", |i| self.nodes[i].kind)
+    }
     pub fn size(&self) -> f64 {
         scale_of(self.class)
     }
@@ -486,6 +695,9 @@ impl Body {
     pub fn draw(&self, t: &Tune) -> f64 {
         let mut draw = 0.0;
         for (i, nd) in self.nodes.iter().enumerate() {
+            if !self.open(i) {
+                continue;
+            }
             draw += match &nd.fill {
                 Fill::Liquid => t.liquid_draw,
                 Fill::Part(p) => t.part_draw * p.build.draw,
@@ -507,8 +719,11 @@ impl Body {
         }
         k
     }
-    /// A part one class above what it hangs on, on an improvised coupling.
+    /// A part one class above what it hangs on, on an improvised coupling (nano-matter takes the shape it fills: never).
     pub fn oversized(&self, i: usize) -> bool {
+        if matches!(self.nodes[i].fill, Fill::Liquid) || self.nodes[i].job == Job::Inner {
+            return false;
+        }
         let parent = self.nodes[i].parent.map_or(self.class, |p| self.class_at(p));
         self.class_at(i) > parent
     }
@@ -543,8 +758,31 @@ impl Body {
             if n.kind != top {
                 continue;
             }
+            // another type's gear: listed, but it will not couple
+            let made = loot.pieces[0].3.bot;
+            if !made.is_empty() && made != self.plan {
+                out.push((i, Err(format!("made for the {made} bot, not the {}", self.plan))));
+                continue;
+            }
+            // inside the torso: only in the room it has, and never bigger than the torso
+            if n.job == Job::Inner {
+                let torso = n.parent.map_or(self.class, |p| self.class_at(p));
+                let why = if !self.open(i) {
+                    let r = self.room();
+                    Some(format!("a {} torso has room for {r} batter{}", CLASS_NAME[torso], if r == 1 { "y" } else { "ies" }))
+                } else if loot.pieces[0].3.class > torso {
+                    Some(format!("too big to fit inside a {} torso", CLASS_NAME[torso]))
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    out.push((i, Err(why)));
+                    continue;
+                }
+            }
             let mut into = vec![i];
             let mut at = i;
+            // the rest of the chain follows down the limb as far as it fits; what is left over stays on the floor
             for &(k, _, _, _) in &loot.pieces[1..] {
                 match self.children(at).find(|&c| self.nodes[c].kind == k) {
                     Some(c) => {
@@ -555,15 +793,15 @@ impl Body {
                 }
             }
             // the body after the graft, to judge sizes on
-            let mut after = self.clone();
-            for (j, &node) in into.iter().enumerate() {
-                after.nodes[node].fill = Fill::Part(loot.pieces[j].3.clone());
-            }
+            let after = self.grafted(loot, &into, None);
             let parent = n.parent.map_or(self.class, |p| self.class_at(p));
             let class = loot.pieces[0].3.class;
             // anywhere in the body after it, a part two classes above what it hangs on (inside a mixed chain, or
             // what already hangs below the node)
             let jump = (0..after.nodes.len()).find_map(|j| {
+                if matches!(after.nodes[j].fill, Fill::Liquid) {
+                    return None;
+                }
                 let up = after.nodes[j].parent.map_or(after.class, |p| after.class_at(p));
                 let c = after.class_at(j);
                 (c > up + 1).then_some((c, up))
@@ -573,7 +811,7 @@ impl Body {
                     "{} part on a {} coupling: two classes bigger will not couple",
                     CLASS_NAME[c], CLASS_NAME[up]
                 ))
-            } else if class + 1 < parent {
+            } else if class + 1 < parent && n.job != Job::Inner {
                 Some("too small to carry what hangs on it".into())
             } else if after.n_oversized() > t.oversized_max {
                 Some(format!(
@@ -603,6 +841,9 @@ pub struct Effects {
     pub turn: f64,
     /// power drawn per second by the parts
     pub draw: f64,
+    /// what the power plant puts back a second, and what the batteries hold
+    pub regen: f64,
+    pub store: f64,
 }
 
 impl Body {
@@ -617,21 +858,37 @@ impl Body {
                 (0.47 * k("uarmL") + 0.6 * k("farmL")) / 1.07,
                 (0.47 * k("uarmR") + 0.6 * k("farmR")) / 1.07,
             ],
-            leg: [
-                (0.47 * k("thighL") + 0.5 * k("shinL")) / 0.97,
-                (0.47 * k("thighR") + 0.5 * k("shinR")) / 0.97,
-            ],
+            leg: if self.hips() == "pelvis" {
+                [
+                    (0.47 * k("thighL") + 0.5 * k("shinL")) / 0.97,
+                    (0.47 * k("thighR") + 0.5 * k("shinR")) / 0.97,
+                ]
+            } else {
+                [k("pelvis"); 2]
+            },
             oversized: n,
             turn: self.turn(t),
             draw,
+            regen: self.regen(t),
+            store: self.store(t),
         }
     }
     /// The body as it would be with a loose part grafted into these nodes (as `fits` gave them).
     pub fn with(&self, loot: &Loot, into: &[usize], t: &Tune) -> Body {
+        self.grafted(loot, into, Some(t))
+    }
+    /// A loose part put into these nodes (boosted by the graft when the tuning is given); a torso brings the core,
+    /// and the frame takes its class.
+    pub fn grafted(&self, loot: &Loot, into: &[usize], t: Option<&Tune>) -> Body {
         let mut b = self.clone();
         for (j, &node) in into.iter().enumerate() {
             let mut p = loot.pieces[j].3.clone();
-            p.graft(t);
+            if let Some(t) = t {
+                p.graft(t);
+            }
+            if b.nodes[node].parent.is_none() {
+                b.class = p.class;
+            }
             b.nodes[node].fill = Fill::Part(p);
         }
         b
