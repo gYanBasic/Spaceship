@@ -10,7 +10,7 @@ import path from 'node:path';
 import { concepts, prompt } from './concepts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const out = path.join(here, 'out');
+const out = path.join(here, 'out', 'tech');
 const args = process.argv.slice(2);
 const flag = (f) => args.includes(f);
 const opt = (f, d) => { const i = args.indexOf(f); return i >= 0 ? args[i + 1] : d; };

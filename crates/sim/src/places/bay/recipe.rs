@@ -324,7 +324,7 @@ pub fn place(seed: u32) -> Bay {
 
 // ------------------------------------------------------------------------------------------------- decay
 
-/// The launch froze when SOLUS woke; centuries since: arms frozen mid-swing, one collapsed; coils and banks dead
+/// The launch froze when SOLUS turned; centuries since: arms frozen mid-swing, one collapsed; coils and banks dead
 /// but one; a stack toppled against another; a bus bar cut; a pod gone, a leg sagging; a rib broken and fallen.
 pub fn decay(p: &mut Bay, seed: u32) {
     let mut r = Dice(seed.wrapping_mul(104_729) ^ 0x5bd1);

@@ -341,6 +341,9 @@ pub fn encode_state(sim: &mut Sim, me: usize, seen: &mut Seen, events: &[Event])
         .collect();
     // each fighter's pinch bank, 0 (spent) to 1 (charged)
     let bank = (0..sim.crew.len()).map(|c| n(sim.pinch.bank(c))).collect();
+    // each fighter's laser heat, 0 to 1, and whether it is shut off venting
+    let heat = (0..sim.crew.len()).map(|c| n(sim.ablate.heat(c))).collect();
+    let hot = (0..sim.crew.len()).map(|c| n(if sim.ablate.hot(c) { 1.0 } else { 0.0 })).collect();
     let rack = (0..sim.crew.len())
         .map(|c| Js::A(vec![n(sim.charges.held(c)), Js::B(sim.air_at(sim.crew[c].f.pos))]))
         .collect();
@@ -421,6 +424,8 @@ pub fn encode_state(sim: &mut Sim, me: usize, seen: &mut Seen, events: &[Event])
         ("charges", Js::A(charges)),
         ("rack", Js::A(rack)),
         ("bank", Js::A(bank)),
+        ("lheat", Js::A(heat)),
+        ("lhot", Js::A(hot)),
         ("whips", Js::A(whips)),
         ("meta", Js::A(meta)),
         ("ev", Js::A(events.iter().map(event_js).collect())),
@@ -864,6 +869,9 @@ pub struct Mirror {
     pub rack: Vec<(f64, bool)>,
     /// each fighter's pinch bank, 0 (spent) to 1 (charged)
     pub bank: Vec<f64>,
+    /// each fighter's laser heat, 0 to 1, and whether it is shut off
+    pub laser_heat: Vec<f64>,
+    pub laser_hot: Vec<bool>,
     /// each whip that is out: whose, and points along its line from the hand to the tip
     pub whips: Vec<(usize, Vec<V3>)>,
     /// what happened, for the view and the sound to drain
@@ -1030,6 +1038,8 @@ impl Mirror {
             charges: Vec::new(),
             rack: Vec::new(),
             bank: Vec::new(),
+            laser_heat: Vec::new(),
+            laser_hot: Vec::new(),
             whips: Vec::new(),
             events: Vec::new(),
             time: 0.0,
@@ -1381,6 +1391,8 @@ impl Mirror {
             })
             .collect();
         self.bank = jlist(&head["bank"]).iter().map(jf).collect();
+        self.laser_heat = jlist(&head["lheat"]).iter().map(jf).collect();
+        self.laser_hot = jlist(&head["lhot"]).iter().map(|v| jf(v) > 0.5).collect();
         self.rack = jlist(&head["rack"])
             .iter()
             .map(|a| (jf(&a[0]), a[1].as_bool().unwrap_or(true)))

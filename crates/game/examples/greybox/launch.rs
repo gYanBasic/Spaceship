@@ -13,7 +13,7 @@
 //!        to the collar, coolant stacks for the coils' heat, gantry towers with service arms to the ports, the
 //!        control balcony high on the far end, loading terraces climbing one long wall, ramps between;
 //!     3. structure: the ship's hull frames, as ribs up the walls and over the roof at the ship's frame stations;
-//!   decay: the launch froze when SOLUS woke, centuries ago; since then: arms frozen mid-swing, one collapsed; coils
+//!   decay: the launch froze when SOLUS turned, centuries ago; since then: arms frozen mid-swing, one collapsed; coils
 //!     and banks dead but one; a stack toppled against another; a bus bar cut; bites out of the shield's rim and
 //!     plates off its face; a pod gone, a leg sagging; a rib broken and fallen;
 //!   adaptation: what the robots made of it since, in generations, each built on the last: a way into the vehicle
@@ -2124,7 +2124,7 @@ pub fn launch_bay(seed: u32) -> Layout {
     let _ = writeln!(
         notes,
         "launch nave, seed {seed}: {} parts; entry vehicle: shield {:.0} m across, stern to shield {len:.0} m, trunnions {:.0} m \
-         up, frozen at {:.1} of {:.1} degrees when SOLUS woke; nave {:.0} x {:.0} m, {:.0} m tall; terraces on the {} wall; \
+         up, frozen at {:.1} of {:.1} degrees when SOLUS turned; nave {:.0} x {:.0} m, {:.0} m tall; terraces on the {} wall; \
          ref fov {:.0}",
         g.parts.len(),
         2.0 * rs,

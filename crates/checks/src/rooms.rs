@@ -95,10 +95,6 @@ fn uniq(list: Vec<String>) -> Vec<String> {
     out
 }
 
-/// Where the bound fighter's beam ends (JS `F.beam.b`). None means "no beam".
-fn beam_end(s: &Sim) -> Option<V3> {
-    s.f().beam.as_ref().map(|b| b.b)
-}
 /// JS `r.killMob(z, { kind: 'blunt', at: z.pos.clone().setY(1), dir: new V3(0, 0, 1) })`.
 fn kill_mob(s: &mut Sim, id: MobId) {
     let at = s.mobs.get(id).pos.set_y(1.0);
@@ -289,7 +285,7 @@ pub fn run() -> Result<(), String> {
         }
     }
 
-    // ---- 2. bolts and mines stop at walls
+    // ---- 2. laser pulses and mines stop at walls
     {
         let mut s = Sim::new(Cfg {
             map: "ship".into(),
@@ -305,54 +301,44 @@ pub fn run() -> Result<(), String> {
             m.rooms.iter().find(|r| r.id == "fab_bay").unwrap().x0 // the bay's west wall, inner face
         };
         let west = V3::new(-30.0, 1.2, 0.0);
-        let mut scorch: Option<V3> = None;
-        let mut far = 0.0f64;
-        for k in 0..240 {
-            s.steer(V3::ZERO, west, false, false, None, Some(west));
-            if k % 30 == 0 {
-                s.use_skill("attack");
-            }
-            s.step();
-            for b in &s.arms.bolts {
-                far = far.min(b.p.x);
-            }
-            for e in drain(&mut s) {
-                if e.kind == "scorch"
-                    && e.flag("ground") == Some(true)
-                    && let Some(p) = e.v3("p")
-                    && p.y.abs() > 0.2
-                {
-                    scorch = Some(p);
+        // pulses, then a loaded pulse (hold E to load, then let go): where each ends, and the jet off the wall
+        for loaded in [false, true] {
+            s.reset();
+            s.equip("gun");
+            let (mut far, mut jet, mut n) = (0.0f64, None::<V3>, 0);
+            for k in 0..240 {
+                s.steer(V3::ZERO, west, false, loaded && k < 90, None, Some(west));
+                if loaded && k == 2 {
+                    s.use_skill("bash");
+                } else if !loaded && k % 30 == 0 {
+                    s.use_skill("attack");
+                }
+                s.step();
+                for e in drain(&mut s) {
+                    if e.kind == "pulse"
+                        && let Some(b) = e.v3("b")
+                    {
+                        far = far.min(b.x);
+                        n += 1;
+                    }
+                    if e.kind == "ablate"
+                        && let Some(p) = e.v3("p")
+                        && p.y.abs() > 0.2
+                    {
+                        jet = Some(p);
+                    }
                 }
             }
-        }
-        println!(
-            "\nbolts fired west: farthest bolt x {}, wall face at {}; scorch on the wall at {}",
-            f2(far),
-            sim::systems::js_num(wall_x),
-            scorch.map_or("none".into(), |p| format!("{}, {}", f2(p.x), f2(p.y)))
-        );
-        if scorch.is_none() || far < wall_x - 0.6 {
-            fail("a bolt went through the wall");
-        }
-        // a beam
-        s.reset();
-        s.equip("gun");
-        let mut beam: Option<V3> = None;
-        for k in 0..240 {
-            s.steer(V3::ZERO, west, false, k < 90, None, Some(west)); // hold E to load, then let go
-            if k == 2 {
-                s.use_skill("bash");
+            let what = if loaded { "loaded pulse" } else { "pulses" };
+            println!(
+                "\n{what} fired west: {n}, farthest end x {}, wall face at {}; jet off the wall at {}",
+                f2(far),
+                sim::systems::js_num(wall_x),
+                jet.map_or("none".into(), |p| format!("{}, {}", f2(p.x), f2(p.y)))
+            );
+            if n == 0 || jet.is_none() || far < wall_x - 0.6 {
+                fail(if loaded { "a loaded pulse went through the wall" } else { "a pulse went through the wall" });
             }
-            s.step();
-            s.events.clear();
-            if let Some(b) = beam_end(&s) {
-                beam = Some(b);
-            }
-        }
-        println!("beam west: ends at x {}", beam.map_or("no beam".into(), |b| f2(b.x)));
-        if beam.is_none_or(|b| b.x < wall_x - 0.6) {
-            fail("the beam went through the wall");
         }
         // lightning charges thrown at a spot behind the wall
         s.reset();
@@ -551,11 +537,11 @@ pub fn run() -> Result<(), String> {
             }
             got
         };
-        let bolts = shoot(&mut s, "gun", 240, 30, "attack");
+        let bolts = shoot(&mut s, "gun", 240, 30, "attack"); // laser pulses: a bolt's worth on machine plate
         let zaps = shoot(&mut s, "mines", 480, 120, "attack");
         let dealt = |e: &Event| e.num("dealt").unwrap_or(0.0);
         println!(
-            "\nfabricator (armour 2) from {}, {}: bolts {} hits, {} stopped by armour; lightning {} strikes, dealt {}",
+            "\nfabricator (armour 2) from {}, {}: laser pulses {} hits, {} stopped by armour; lightning {} strikes, dealt {}",
             f1(s.f().pos.x),
             f1(s.f().pos.z),
             bolts.len(),
@@ -564,7 +550,7 @@ pub fn run() -> Result<(), String> {
             zaps.iter().map(|e| f1(dealt(e))).collect::<Vec<_>>().join(", ")
         );
         if bolts.is_empty() || bolts.iter().any(|e| dealt(e) > 0.0) {
-            fail("bolts did not reach the fabricator, or got through its armour");
+            fail("laser pulses did not reach the fabricator, or got through its armour");
         }
         if !zaps.iter().any(|e| dealt(e) > 0.0) {
             fail("lightning did no harm to the fabricator");

@@ -7,8 +7,9 @@
 //! Meshes are merged per part and material (a few hundred draws, each culled on its own). The bay is built in its own
 //! frame and placed in the world at `Bay::origin` (the control balcony's floor at y = 0, where every fighter starts).
 //!
-//! SOLUS, the second mind, was placed in one of the ship's data centres when the ship was built and later switched on;
-//! the launch froze when it woke, and the bay has been in disarray for centuries since.
+//! SOLUS, the ship's defence mind, was built to keep the mission safe; it decided to exterminate the aliens and converts
+//! everything meant for contact into war machinery. The launch froze when it turned, and the bay has been in disarray
+//! for centuries since.
 
 pub mod mesh;
 pub mod parts;

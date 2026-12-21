@@ -213,9 +213,9 @@ pub fn kit(arm: &str, k: &str) -> Option<&'static str> {
         ("mallet", "block") => Some("Block with the haft"),
         ("mallet", "q") => Some("Leap slam"),
         ("mallet", "bash") => Some("Crushing blow (hold to load)"),
-        ("gun", "name") => Some("Laser gun"),
-        ("gun", "attack") => Some("Laser bolts"),
-        ("gun", "bash") => Some("Laser beam (hold to load)"),
+        ("gun", "name") => Some("Ablation laser"),
+        ("gun", "attack") => Some("Pulse (at your feet: launches you)"),
+        ("gun", "bash") => Some("Loaded pulse (hold to load)"),
         ("mines", "name") => Some("Lightning charges"),
         ("mines", "attack") => Some("Throw a charge"),
         ("mines", "bash") => Some("Set them all off"),
@@ -469,6 +469,8 @@ pub fn line_for(e: &Event, me: usize, arm: &str, held: f64) -> Option<String> {
                 format!("The coil fires: the robot's {part} jams")
             }
         }
+        "overheat" => "The laser overheats: shut off, venting".into(),
+        "cooled" => "The laser is cool enough to fire".into(),
         "crushed" => format!("The robot's {} is crushed for good", part_name(&t("what"))),
         "unlocked" => format!("The lock gives: the robot's {} drops off whole", part_name(&t("what"))),
         "unwrap" if n("s") > 3.0 => format!("Throws the {what}"),

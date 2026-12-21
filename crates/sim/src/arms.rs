@@ -64,15 +64,17 @@ pub const ARMS: [Arm; 5] = [
         hip: false,
         skills: &["attack", "block", "slam", "bash", "dodge", "jump"],
     },
+    // the ablation laser (ablate.rs), still named gun: a cannon over the right forearm, the hand inside it, the left
+    // hand bracing it from below
     Arm {
         name: "gun",
         hands: 2,
         mass: 9.0,
-        grip: 0.42,
-        front: 0.26,
-        ends: [-0.4, 1.1],
+        grip: 0.15,
+        front: 0.04,
+        ends: [-0.6, 0.62],
         head: None,
-        muzzle: Some(1.2),
+        muzzle: Some(0.6),
         draw: 1.0,
         gather: 1.0,
         hip: true,

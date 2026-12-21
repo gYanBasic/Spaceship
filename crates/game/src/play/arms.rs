@@ -12,6 +12,7 @@ use super::view::{Bits, Cam, Dice, EventExt, Seen, ViewSet};
 use crate::voxels::linear;
 
 mod charges;
+mod ablate;
 mod pinch;
 mod whip;
 
@@ -42,7 +43,7 @@ impl Plugin for ArmsPlugin {
             .add_systems(Startup, setup)
             .add_systems(Update, react.in_set(ViewSet::React))
             .add_systems(Update, (draw, field, cutter_lasers).in_set(ViewSet::Draw))
-            .add_plugins((charges::ChargesPlugin, whip::WhipPlugin, pinch::PinchPlugin));
+            .add_plugins((charges::ChargesPlugin, whip::WhipPlugin, pinch::PinchPlugin, ablate::AblatePlugin));
     }
 }
 
@@ -112,6 +113,18 @@ fn pinch_light(mats: &mut Assets<StandardMaterial>, k: f32) -> Handle<StandardMa
         base_color: lit(PINCH, 0.6),
         emissive: lit(PINCH, k).into(),
         perceptual_roughness: 0.4,
+        ..default()
+    })
+}
+/// The laser's diode light (violet: cyan is the shield's), its sapphire lens, and the red its fins glow with heat.
+const DIODE: u32 = 0x9a8cff;
+const LENS: u32 = 0x4a7dff;
+const FIN_HOT: u32 = 0xff3a1a;
+fn laser_light(mats: &mut Assets<StandardMaterial>, hex: u32, k: f32) -> Handle<StandardMaterial> {
+    mats.add(StandardMaterial {
+        base_color: lit(hex, 1.0),
+        emissive: lit(hex, k).into(),
+        perceptual_roughness: 0.3,
         ..default()
     })
 }
@@ -225,7 +238,10 @@ struct Kit {
     bank: [Handle<StandardMaterial>; 5],
     faces: Handle<StandardMaterial>,
     gun: Entity,
-    cells: [Handle<StandardMaterial>; 3],
+    /// the laser's diode cells, its heat sink's fins and its lens
+    cells: [Handle<StandardMaterial>; 5],
+    fins: Handle<StandardMaterial>,
+    lens: Handle<StandardMaterial>,
     bolts: Vec<Entity>,
     beam: Entity,
     core: Entity,
@@ -370,98 +386,72 @@ fn new_kit(
                 .id();
         })
         .id();
-    // gun: heavy stock, boxed body, a long barrel in a cage with the light showing through
-    let cells = [0, 1, 2].map(|_| glow_mat(mats, 1.0 * g));
+    // the ablation laser (the gun rebuilt, design doc "The ablation laser"; art 07-laser-b): a cannon worn over the
+    // right forearm, the hand inside it. Along it, back to front: the cuff at the elbow, the heat sink's fins on top
+    // (they glow red with the heat), the diode stack (a dark prism, two rows of violet cells that load up), the pulse
+    // former (a steel slab on the outer side with a white strip), then the optics: a barrel with a sapphire lens.
+    let cells = [0, 1, 2, 3, 4].map(|_| laser_light(mats, DIODE, 0.6 * g));
+    let fins = mats.add(StandardMaterial {
+        base_color: Color::srgb_u8(0x2a, 0x26, 0x2c),
+        perceptual_roughness: 0.5,
+        metallic: 0.6,
+        ..default()
+    });
+    let lens = laser_light(mats, LENS, 1.0 * g);
+    let strip = laser_light(mats, 0xfff8f0, 2.2 * g);
     let gun = commands
-        .spawn((
-            Transform::IDENTITY.with_scale(v(1.75, 1.6, 1.22)),
-            Visibility::Hidden,
-            Name::new("gun"),
-        ))
+        .spawn((Transform::IDENTITY, Visibility::Hidden, Name::new("laser")))
         .with_children(|gg| {
-            part(
-                gg,
-                meshes,
-                shop,
-                bar(0.17, 0.24, 0.66, 0.05),
-                c::BONE,
-                v(0.0, 0.02, -0.02),
-            );
-            part(
-                gg,
-                meshes,
-                shop,
-                bar(0.19, 0.12, 0.5, 0.03),
-                c::INK,
-                v(0.0, -0.09, 0.02),
-            );
-            part(
-                gg,
-                meshes,
-                shop,
-                bar(0.11, 0.2, 0.3, 0.03),
-                c::INK2,
-                v(0.0, -0.04, -0.48),
-            );
-            part(
-                gg,
-                meshes,
-                shop,
-                bar(0.13, 0.25, 0.07, 0.03),
-                c::BONE2,
-                v(0.0, -0.04, -0.64),
-            );
-            part(gg, meshes, shop, bar(0.07, 0.07, 0.5, 0.02), c::INK, v(0.0, 0.2, 0.0));
-            part(
-                gg,
-                meshes,
-                shop,
-                bar(0.09, 0.1, 0.18, 0.03),
-                c::DARK,
-                v(0.0, 0.25, 0.06),
-            );
-            part(
-                gg,
-                meshes,
-                shop,
-                along_z(cylinder(0.048, 0.048, 0.62, 8)),
-                c::STEEL,
-                v(0.0, 0.02, 0.6),
-            );
-            for z in [0.4, 0.56, 0.72] {
-                part(
-                    gg,
-                    meshes,
-                    shop,
-                    along_z(cylinder(0.1, 0.1, 0.06, 8)),
-                    c::INK2,
-                    v(0.0, 0.02, z),
-                );
+            // the casing round the forearm, its dark underside, the cuff at the elbow
+            part(gg, meshes, shop, bar(0.3, 0.3, 0.78, 0.06), c::BONE, v(0.0, 0.0, -0.2));
+            part(gg, meshes, shop, bar(0.26, 0.08, 0.7, 0.03), c::INK2, v(0.0, -0.16, -0.2));
+            part(gg, meshes, shop, bar(0.34, 0.34, 0.07, 0.06), c::DARK, v(0.0, 0.0, -0.6));
+            part(gg, meshes, shop, along_z(cylinder(0.2, 0.2, 0.05, 10)), c::COPPER, v(0.0, 0.0, -0.5));
+            part(gg, meshes, shop, along_z(cylinder(0.2, 0.2, 0.03, 10)), c::COPPER2, v(0.0, 0.0, -0.455));
+            part(gg, meshes, shop, along_z(cylinder(0.19, 0.19, 0.05, 10)), c::COPPER, v(0.0, 0.0, 0.17));
+            // the inner side (towards the body): a dark panel
+            part(gg, meshes, shop, bar(0.04, 0.2, 0.5, 0.02), c::INK2, v(0.165, 0.0, -0.2));
+            // the pulse former: a slab on the outer side, a white strip down it
+            part(gg, meshes, shop, bar(0.07, 0.24, 0.44, 0.02), c::STEEL, v(-0.185, 0.0, -0.12));
+            gg.spawn((
+                Mesh3d(meshes.add(bar(0.012, 0.035, 0.3, 0.0))),
+                MeshMaterial3d(strip.clone()),
+                Transform::from_xyz(-0.224, 0.03, -0.12),
+            ));
+            for y in [-0.08, -0.05] {
+                part(gg, meshes, shop, bar(0.01, 0.012, 0.3, 0.0), c::INK, v(-0.222, y, -0.12));
             }
-            part(
-                gg,
-                meshes,
-                shop,
-                along_z(cylinder(0.12, 0.085, 0.14, 8)),
-                c::DARK,
-                v(0.0, 0.02, 0.9),
-            );
-            part(
-                gg,
-                meshes,
-                shop,
-                bar(0.06, 0.2, 0.08, 0.02),
-                c::INK,
-                v(0.0, -0.2, -0.36),
-            );
-            part(gg, meshes, shop, bar(0.06, 0.2, 0.08, 0.02), c::INK, v(0.0, -0.17, 0.2));
-            for (i, z) in [-0.17, -0.03, 0.11].into_iter().enumerate() {
+            // the diode stack: a dark prism on top, two rows of cells
+            part(gg, meshes, shop, bar(0.13, 0.11, 0.46, 0.02), c::DARK, v(0.0, 0.2, -0.05));
+            for n in 0..5 {
+                for x in [-0.032, 0.032] {
+                    gg.spawn((
+                        Mesh3d(meshes.add(bar(0.04, 0.02, 0.065, 0.0))),
+                        MeshMaterial3d(cells[n].clone()),
+                        Transform::from_xyz(x, 0.258, -0.24 + 0.095 * n as f32),
+                    ));
+                }
+            }
+            // the heat sink: fins on top behind the stack
+            for k in 0..5 {
                 gg.spawn((
-                    Mesh3d(meshes.add(bar(0.185, 0.1, 0.09, 0.03))),
-                    MeshMaterial3d(cells[i].clone()),
-                    Transform::from_xyz(0.0, 0.05, z),
+                    Mesh3d(meshes.add(bar(0.014, 0.15, 0.22, 0.0))),
+                    MeshMaterial3d(fins.clone()),
+                    Transform::from_xyz(-0.08 + 0.04 * k as f32, 0.2, -0.45),
                 ));
             }
+            part(gg, meshes, shop, bar(0.2, 0.04, 0.24, 0.01), c::INK, v(0.0, 0.14, -0.45));
+            // the optics: a barrel in two bands, a hood, the lens
+            part(gg, meshes, shop, along_z(cylinder(0.15, 0.15, 0.28, 12)), c::BONE2, v(0.0, 0.0, 0.36));
+            for z in [0.25, 0.46] {
+                part(gg, meshes, shop, along_z(cylinder(0.165, 0.165, 0.04, 12)), c::INK, v(0.0, 0.0, z));
+            }
+            part(gg, meshes, shop, along_z(cylinder(0.125, 0.15, 0.07, 12)), c::DARK, v(0.0, 0.0, 0.53));
+            gg.spawn((
+                Mesh3d(meshes.add(along_z(cylinder(0.105, 0.105, 0.02, 16)))),
+                MeshMaterial3d(lens.clone()),
+                Transform::from_xyz(0.0, 0.0, 0.565),
+            ));
         })
         .id();
     // laser light: a hard white core in a flat red shell
@@ -558,6 +548,8 @@ fn new_kit(
         faces,
         gun,
         cells,
+        fins,
+        lens,
         bolts,
         beam,
         core,
@@ -708,25 +700,37 @@ fn draw(
         let beam = f.beam;
         if gv {
             put(&mut tf, k.gun, p, aim_q(d, Vec3::Y));
+            // the diode cells light one by one as a pulse loads, and sit dim while it is shut off by heat; the fins
+            // glow red as the heat rises, flickering while it vents; the lens brightens with the load
+            let heat = seen.laser_heat.get(i).copied().unwrap_or(0.0);
+            let hot = seen.laser_hot.get(i).copied().unwrap_or(false);
+            let flick = 0.8 + 0.2 * (now as f32 * 37.0).sin();
             for (n, cell) in k.cells.iter().enumerate() {
-                let l = if beam.is_some() || f.mode != "charge" {
-                    1.0
-                } else if f.load * 3.0 > n as f64 {
-                    if f.load >= 1.0 {
-                        0.7 + 0.3 * (now as f32 * 45.0).sin()
+                let l = if hot {
+                    0.04
+                } else if f.mode == "charge" {
+                    let lf = f.load as f32 * 5.0;
+                    if lf > n as f32 + 1.0 {
+                        if f.load >= 1.0 { 3.4 * flick } else { 2.6 }
+                    } else if lf > n as f32 {
+                        0.5 + 2.0 * (lf - n as f32)
                     } else {
-                        1.0
+                        0.25
                     }
                 } else {
-                    0.12
+                    0.7
                 };
                 if let Some(mut m) = mats.get_mut(cell) {
-                    *m = if l < 0.3 {
-                        laser(c::INK2, l * 0.3 * g)
-                    } else {
-                        laser(c::LASER, l * g)
-                    };
+                    m.emissive = lit(DIODE, l * g).into();
                 }
+            }
+            if let Some(mut m) = mats.get_mut(&k.fins) {
+                let h = heat.clamp(0.0, 1.0).powf(1.6) * if hot { 7.0 * flick } else { 5.0 };
+                m.emissive = lit(FIN_HOT, h * g).into();
+            }
+            if let Some(mut m) = mats.get_mut(&k.lens) {
+                let l = if hot { 0.15 } else { 1.0 + 4.0 * load };
+                m.emissive = lit(LENS, l * g).into();
             }
         }
         let muzzle = sim::arms::arm("gun").muzzle.unwrap_or(1.2) as f32;
@@ -751,7 +755,7 @@ fn draw(
             }
             if load > 0.0 && dice.next() < dt * 40.0 {
                 let o = Vec3::new(dice.r(1.0), dice.r(1.0), dice.r(1.0)).normalize_or(Vec3::Y) * 0.7;
-                fx.spark(mz + o, o * -4.0, Some(c::LASER), &mut dice);
+                fx.spark(mz + o, o * -4.0, Some(DIODE), &mut dice);
             }
         }
         show(&mut tf, k.beam, beam.is_some());

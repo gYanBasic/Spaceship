@@ -16,6 +16,7 @@ use crate::map::{Box3, BoxOf, Machine, RayHit, ShipMap, Spot, map_named};
 use crate::math::{Q4, Rng, UP, V3, Z, clamp, yaw_dir};
 use crate::charges::Charges;
 use crate::pinch::Pinch;
+use crate::ablate::Ablate;
 use crate::whips::Whips;
 use crate::mobs::Mobs;
 use crate::monster::{HULL_I, HULL_KG, Monster};
@@ -360,6 +361,8 @@ pub struct Sim {
     /// every crew member's whip line
     pub whips: Whips,
     pub pinch: Pinch,
+    /// every crew member's laser heat
+    pub ablate: Ablate,
     pub mobs: Mobs,
     pub ship: Ship,
 }
@@ -401,6 +404,7 @@ impl Sim {
             charges: Charges::default(),
             whips: Whips::default(),
             pinch: Pinch::default(),
+            ablate: Ablate::default(),
             mobs: Mobs::default(),
             ship: Ship::default(),
         };
@@ -427,6 +431,7 @@ impl Sim {
         self.charges = Charges::default();
         self.whips = Whips::default();
         self.pinch = Pinch::default();
+        self.ablate = Ablate::default();
         self.log = Log::default();
         self.place = place_named(&self.cfg.map); // a place with ground at any height (the deep room, the great hall)
         self.deep = self.place.is_some();
@@ -1684,6 +1689,7 @@ impl Sim {
         self.step_charges();
         self.step_whips();
         self.step_pinch();
+        self.step_ablate();
         for c in 0..n {
             self.bind(c);
             self.strike_machines();
