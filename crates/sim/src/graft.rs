@@ -459,8 +459,9 @@ impl Sim {
     }
 
     // ================================================================ loose parts
-    /// A robot's limb came off whole (from sever_mob): if anyone grafts, it lies as loot instead of a corpse.
-    pub fn loot_from_robot(&mut self, names: &[String], ids: &[PartId]) {
+    /// A robot's limb came off whole (from sever_mob): if anyone grafts, it lies as loot instead of a corpse, each
+    /// segment the part it was on the robot (its kit's, or the plain robot's).
+    pub fn loot_from_robot(&mut self, names: &[String], ids: &[PartId], kit: Option<&Body>) {
         if self.body.of.iter().all(|b| b.is_none()) || ids.is_empty() {
             return;
         }
@@ -477,7 +478,11 @@ impl Sim {
             .zip(ids)
             .map(|(n, &id)| {
                 let (k, side) = kind_of(n);
-                (k, side, id, Piece::robot(&t, crate::body::MADE).of("upright", k))
+                let on = kit.and_then(|b| b.slot(n)).and_then(|i| match &kit.unwrap().nodes[i].fill {
+                    Fill::Part(p) => Some(p.clone()),
+                    Fill::Liquid => None,
+                });
+                (k, side, id, on.unwrap_or_else(|| Piece::robot(&t, crate::body::MADE).of("upright", k)))
             })
             .collect();
         self.add_loot(pieces, false);
@@ -1344,6 +1349,68 @@ mod tests {
         go(&mut s, crate::math::V3::ZERO, 240);
         assert_eq!(s.sizes(0).lift, 0.0);
         assert!(height(&s) < 0.1, "it should drop: {:.2}", height(&s));
+    }
+
+    /// Enemy robots built of their own parts (Cfg::mixed_robots): every rank comes, scrap ones are patched together
+    /// from mismatched parts, each part is drawn at its own size and build, they walk and fight on it, and a limb cut
+    /// off one is the part it was.
+    #[test]
+    fn enemy_robots_are_built_of_their_own_parts() {
+        let mut s = Sim::new(Cfg {
+            mobs: 24,
+            foe: "none".into(),
+            mixed_robots: true,
+            ..Cfg::default()
+        });
+        s.start_body(0);
+        let live = s.mobs.live.clone();
+        assert!(live.len() >= 12, "{} robots", live.len());
+        let mut ranks: Vec<&str> = live.iter().map(|&z| s.mobs.get(z).rank).collect();
+        ranks.sort();
+        ranks.dedup();
+        assert_eq!(ranks, ["cutter", "heavy", "scrap", "soldier"], "every rank comes");
+        let odd = |b: &crate::body::Body| {
+            b.nodes.iter().any(|n| matches!(&n.fill, Fill::Part(p) if p.class != b.class || p.build.name != ""))
+        };
+        let mut patched = 0;
+        for &z in &live {
+            let m = s.mobs.get(z);
+            let b = m.kit.as_ref().expect("a kit");
+            match m.rank {
+                "scrap" => patched += odd(b) as usize,
+                // a proper set: every part the frame's size
+                _ => assert!(b.nodes.iter().all(|n| matches!(&n.fill, Fill::Part(p) if p.class == b.class)), "{} is a full set", m.rank),
+            }
+            for (name, id) in m.parts.iter() {
+                let i = b.slot(name).expect("a slot for each part");
+                let Fill::Part(p) = &b.nodes[i].fill else { panic!() };
+                assert!((s.parts[id].grid.k - crate::body::scale_of(p.class)).abs() < 1e-9, "{name} drawn at its size");
+            }
+        }
+        assert!(patched > 0, "some scrap robot is patched together");
+        // they come for you on whatever legs they have
+        for _ in 0..600 {
+            s.bind(0);
+            s.step();
+            s.events.clear();
+        }
+        for &z in &s.mobs.live.clone() {
+            for (n, id) in s.mobs.get(z).parts.iter() {
+                assert!(s.parts[id].p.y.is_finite() && s.parts[id].p.y > -1.0, "robot part {n}");
+            }
+        }
+        // an arm cut off a robot lies as the part it was on it
+        let z = *s.mobs.live.iter().find(|&&z| s.mobs.get(z).alive).expect("a robot standing");
+        let b = s.mobs.get(z).kit.clone().unwrap();
+        let want = match &b.nodes[b.slot("uarmL").unwrap()].fill {
+            Fill::Part(p) => (p.class, p.build.name),
+            _ => unreachable!(),
+        };
+        let n = s.body.loot.len();
+        s.sever_mob(z, "uarmL", crate::math::V3::new(1.0, 0.0, 0.0));
+        assert_eq!(s.body.loot.len(), n + 1, "the arm lies as loot");
+        let l = s.body.loot.last().unwrap();
+        assert_eq!((l.pieces[0].0, l.pieces[0].3.class, l.pieces[0].3.build.name), ("uarm", want.0, want.1));
     }
 
     /// Each type of bot has its own gear: a spider's arm will not couple on an upright bot, an upright's arm not on a

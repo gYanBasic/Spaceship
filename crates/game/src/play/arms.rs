@@ -38,9 +38,10 @@ impl Plugin for ArmsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Kits>()
             .init_resource::<Field>()
+            .init_resource::<CutterLasers>()
             .add_systems(Startup, setup)
             .add_systems(Update, react.in_set(ViewSet::React))
-            .add_systems(Update, (draw, field).in_set(ViewSet::Draw))
+            .add_systems(Update, (draw, field, cutter_lasers).in_set(ViewSet::Draw))
             .add_plugins((charges::ChargesPlugin, whip::WhipPlugin, pinch::PinchPlugin));
     }
 }
@@ -124,6 +125,94 @@ fn laser(hex: u32, k: f32) -> StandardMaterial {
         emissive: LinearRgba::new(l[0] * k, l[1] * k, l[2] * k, 0.0),
         perceptual_roughness: 0.4,
         ..default()
+    }
+}
+
+/// The cutters' lasers (sim::cutter), one pooled line per cutter that aims or fires. Aiming: a thin faint red line,
+/// the tell. Firing: the beam, a white core in a red shell, flickering, with sparks spitting from the lens.
+#[derive(Resource, Default)]
+struct CutterLasers {
+    /// each line: the aim line, the beam's core, its shell
+    lines: Vec<[Entity; 3]>,
+    aim: Option<Handle<StandardMaterial>>,
+}
+
+/// How thick a cutter's lines are (m): the aim line, and the beam (its core and shell are fractions of it, as the
+/// fighter's are).
+const CUT_AIM_R: f32 = 0.012;
+const CUT_BEAM_R: f32 = 0.08;
+
+#[allow(clippy::too_many_arguments)]
+fn cutter_lasers(
+    mut commands: Commands,
+    seen: Res<Seen>,
+    shop: Res<Shop>,
+    gain: Res<Gain>,
+    mut pool: ResMut<CutterLasers>,
+    mut fx: ResMut<Fx>,
+    mut dice: ResMut<Dice>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut tf: Query<(&mut Transform, &mut Visibility)>,
+) {
+    let g = gain.0;
+    let aim_mat = pool
+        .aim
+        .get_or_insert_with(|| {
+            mats.add(StandardMaterial {
+                base_color: lit(c::LASER, 1.6 * g).with_alpha(0.45),
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                ..default()
+            })
+        })
+        .clone();
+    let lasers: Vec<_> = seen.mobs.iter().filter_map(|z| z.laser).collect();
+    while pool.lines.len() < lasers.len() {
+        let mut one = |mat: Handle<StandardMaterial>| {
+            commands
+                .spawn((
+                    Mesh3d(shop.bolt_core.clone()),
+                    MeshMaterial3d(mat),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                    NotShadowCaster,
+                    NoFrustumCulling,
+                ))
+                .id()
+        };
+        let line = [one(aim_mat.clone()), one(shop.bolt_core_mat.clone()), one(shop.bolt_shell_mat.clone())];
+        pool.lines.push(line);
+    }
+    let (dt, now) = (seen.dt, seen.time as f32);
+    for (i, line) in pool.lines.iter().enumerate() {
+        let l = lasers.get(i);
+        // which of the three show, and how thick each is
+        let on = [l.is_some_and(|l| !l.firing), l.is_some_and(|l| l.firing), l.is_some_and(|l| l.firing)];
+        for (k, &e) in line.iter().enumerate() {
+            let Ok((mut t, mut v)) = tf.get_mut(e) else { continue };
+            let want = if on[k] { Visibility::Inherited } else { Visibility::Hidden };
+            if *v != want {
+                *v = want;
+            }
+            let Some(l) = l.filter(|_| on[k]) else { continue };
+            let dir = l.b - l.a;
+            let len = dir.length().max(0.01);
+            let w = 1.0 + 0.12 * (now * 70.0 + i as f32).sin();
+            let r = match k {
+                0 => CUT_AIM_R * l.show,
+                1 => CUT_BEAM_R * 0.55 * w,
+                _ => CUT_BEAM_R * 1.15 * w,
+            };
+            t.translation = l.a + dir * 0.5;
+            t.rotation = forms::face(dir);
+            t.scale = Vec3::new(r, r, len);
+        }
+        if let Some(l) = l.filter(|l| l.firing)
+            && dice.next() < dt * 30.0
+        {
+            let o = Vec3::new(dice.r(1.0), dice.r(1.0), dice.r(1.0)).normalize_or(Vec3::Y) * 0.4;
+            fx.spark(l.a + o * 0.3, o * 4.0, Some(c::LASER), &mut dice);
+        }
     }
 }
 

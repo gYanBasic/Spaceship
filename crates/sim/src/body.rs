@@ -15,6 +15,11 @@
 //! sockets past its room are closed (`Body::open`). An internal never sits in a torso smaller than itself, is not
 //! drawn, and only comes out when something replaces it.
 //!
+//! Enemy robots are trees too (`Body::robot`, when `Cfg::mixed_robots` is on): scrap robots are haphazardly patched
+//! together, a part here and there a size bigger or smaller or in another build; soldiers and heavies wear a full
+//! proper set; cutters are quick, and carry a cutting laser for a right forearm (crate::cutter). Whatever a robot is
+//! made of is what it fights with and what comes off it.
+//!
 //! Every gap in the tree holds nano-matter (`Fill::Liquid`): a weak stand-in that does the part's job badly but
 //! rebuilds itself. A real part (`Fill::Part`) beats it at its job, never heals, and can be knocked off.
 //!
@@ -131,6 +136,11 @@ pub struct Tune {
     pub lift_move: f64,
     /// how much a nano-matter jet lifts, against a real one
     pub liquid_lift: f64,
+
+    /// enemy robots (Cfg::mixed_robots): how often each rank comes, and the chance each part of a scrap robot is
+    /// another size or build than its frame
+    pub robot_ranks: Vec<(&'static str, f64)>,
+    pub scrap_odd: f64,
 }
 
 /// A part's build: its shape and what that shape does, against the plain part of its kind and class.
@@ -240,6 +250,8 @@ impl Default for Tune {
             lift_hover: 0.1,
             lift_move: 0.04,
             liquid_lift: 0.7,
+            robot_ranks: vec![("scrap", 0.6), ("soldier", 0.3), ("heavy", 0.1), ("cutter", 0.25)],
+            scrap_odd: 0.45,
         }
     }
 }
@@ -656,6 +668,32 @@ impl Body {
     /// The upright bot (`of_type`).
     pub fn biped(t: &Tune) -> Body {
         Body::of_type(t, "upright")
+    }
+    /// An enemy robot of a rank (Tune::robot_ranks), every part robot-made, rolled with `roll` (0..1):
+    /// - scrap: a medium frame patched together, each part (Tune::scrap_odd) a size bigger or smaller, or in another
+    ///   build, at random;
+    /// - soldier: a full proper medium set, plain or all in one build;
+    /// - heavy: a full proper large set;
+    /// - cutter: a full proper medium set, plain, its right forearm a cutting laser (crate::cutter).
+    pub fn robot(t: &Tune, rank: &str, roll: &mut dyn FnMut() -> f64) -> Body {
+        let mut b = Body::of_type(t, "upright");
+        let class = if rank == "heavy" { 2 } else { 1 };
+        b.class = class;
+        let pick = |roll: &mut dyn FnMut() -> f64| t.builds[((roll() * t.builds.len() as f64) as usize).min(t.builds.len() - 1)];
+        let set_build = if rank == "soldier" && roll() < 0.5 { pick(roll) } else { Build::PLAIN };
+        for i in 0..b.nodes.len() {
+            let kind = b.nodes[i].kind;
+            let (mut c, mut bd) = (class, if b.nodes[i].job == Job::Arm || b.nodes[i].job == Job::Leg { set_build } else { Build::PLAIN });
+            if rank == "scrap" && b.nodes[i].parent.is_some() && b.nodes[i].job != Job::Inner && roll() < t.scrap_odd {
+                if roll() < 0.6 {
+                    c = if roll() < 0.6 { class + 1 } else { class - 1 };
+                } else {
+                    bd = pick(roll);
+                }
+            }
+            b.nodes[i].fill = Fill::Part(Piece::robot(t, c).built(bd).of("upright", kind));
+        }
+        b
     }
 
     /// Adds a node of this kind and, behind it, every coupling it carries, each filled as `fill` says by slot.

@@ -436,6 +436,37 @@ fn jet(p: &Paint) -> Grid {
     )
 }
 
+/// A cutter's right forearm (crate::cutter): a cutting laser with the hand inside it. A rust cuff at the elbow, a
+/// dark steel housing ringed with cooling fins and a lit charge strip down its front, and the lens at the end, a
+/// little past where the hand would be. It couples like a forearm and hangs down -y from the elbow.
+pub fn cutter_arm() -> Grid {
+    let mut g = make(
+        7,
+        9,
+        7,
+        3.5,
+        8.5,
+        3.5,
+        |x, y, z| {
+            let (dx, dz) = ((x - 3).abs(), (z - 3).abs());
+            let body = dx <= 2 && dz <= 2 && dx + dz <= 3;
+            match y {
+                7 | 8 => if dx <= 1 && dz <= 1 { M::RUST } else { 0 },
+                6 => if body { M::RUST_D } else { 0 },
+                3 | 5 => if dx <= 3 && dz <= 3 && dx + dz <= 4 { M::GRIME } else { 0 },
+                2 | 4 => if dx == 0 && dz == 2 { M::LAMP } else if body { M::STEEL_D } else { 0 },
+                1 => if dx + dz == 0 { M::LAMP } else if dx + dz <= 2 { M::GRIME } else { 0 },
+                _ => if dx + dz == 0 { M::LAMP } else if dx + dz == 1 { M::GRIME } else { 0 },
+            }
+        },
+        false,
+    );
+    g.skin = Some("kit:cutter:farm".into());
+    g
+}
+/// How far down the cutter's forearm its lens is, from the elbow (m, at scale 1).
+pub const CUTTER_LENS: f64 = 8.5 * crate::voxels::V;
+
 /// A jump jet's nozzle: its cubes this low glow hot while it fires.
 pub const JET_HOT: usize = 1;
 

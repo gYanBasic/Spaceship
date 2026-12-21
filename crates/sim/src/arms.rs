@@ -755,11 +755,15 @@ impl Sim {
         let z = (l.z + g.oz).floor() as i64;
         (g.seen(x, y, z) != 0).then_some((x, y, z))
     }
-    /// The first solid cube along a line.
+    /// The first solid cube along a line (the fighters' own parts let it through).
     pub fn cast(&self, from: V3, dir: V3, len: f64) -> Option<Cast> {
+        self.cast_past(from, dir, len, |p| p.owner == Owner::F)
+    }
+    /// The first solid cube along a line, of any part but those `skip` lets it through.
+    pub fn cast_past(&self, from: V3, dir: V3, len: f64, skip: impl Fn(&crate::core::Part) -> bool) -> Option<Cast> {
         let mut best: Option<Cast> = None;
         for (id, p) in self.parts.iter() {
-            if p.owner == Owner::F {
+            if skip(p) {
                 continue;
             }
             let c = p.p - from;

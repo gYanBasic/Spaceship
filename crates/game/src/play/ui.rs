@@ -431,6 +431,7 @@ pub fn line_for(e: &Event, me: usize, arm: &str, held: f64) -> Option<String> {
         }
         "zwake" => "The small robots stir".into(),
         "dragged" => "Dragged down by robots".into(),
+        "zhit" if t("what") == "laser" => "A cutter's laser burns you".into(),
         "zhit" if held == 1.0 => "A robot grabs hold".into(),
         "zsever" => format!("Cuts off a robot's {what}"),
         "zdie" => match t("kind").as_str() {

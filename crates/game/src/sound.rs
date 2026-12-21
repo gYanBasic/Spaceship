@@ -50,6 +50,7 @@ pub const NAMES: &[&str] = &[
     "scorch",
     "burn",
     "beam",
+    "zbeam",
     "pound",
     "solid",
     "broken",
@@ -258,6 +259,12 @@ pub fn voices(name: &str, p: &SoundParams) -> Vec<Voice> {
             v.push(ring(210.0, 0.34, len, Sawtooth));
             v.push(ring(424.0, 0.22, len, Square));
             v.push(burst(Bandpass, 900.0, 2.0, 0.5, 0.3, 3200.0));
+        }
+        "zbeam" => {
+            // a cutter's beam: thinner and higher than the fighter's, a short hard hiss of light
+            v.push(ring(520.0, 0.2, 0.45, Sawtooth));
+            v.push(ring(1040.0, 0.1, 0.4, Square));
+            v.push(burst(Highpass, 2400.0, 1.2, 0.4, 0.3, 1800.0));
         }
         "pound" => {
             v.push(ring(62.0, 1.0, 0.4, Sine));

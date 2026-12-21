@@ -148,6 +148,52 @@ pub struct Mob {
     pub keys: Option<Vec<String>>,
     /// the crew member it hunts (Sim::foe_of)
     pub foe: Option<usize>,
+    /// what it is built of, part by part (Cfg::mixed_robots; None: the plain robot), and its rank
+    pub kit: Option<crate::body::Body>,
+    pub rank: &'static str,
+    /// a cutter's laser (rank "cutter"; None on any other robot): crate::cutter
+    pub laser: Option<crate::cutter::Laser>,
+}
+
+/// A robot's limb and frame lengths against the plain robot's (1 each, exactly, for the plain robot), from its kit.
+#[derive(Clone, Copy, Debug)]
+pub struct MobSizes {
+    pub torso: f64,
+    pub hips: f64,
+    pub uarm: [f64; 2],
+    pub farm: [f64; 2],
+    pub thigh: [f64; 2],
+    pub shin: [f64; 2],
+    /// how hard its arms hit, against the plain robot's
+    pub arm: f64,
+}
+
+impl MobSizes {
+    pub const ONE: MobSizes = MobSizes { torso: 1.0, hips: 1.0, uarm: [1.0; 2], farm: [1.0; 2], thigh: [1.0; 2], shin: [1.0; 2], arm: 1.0 };
+    /// An arm's reach against the plain one's (upper arm 0.47, forearm 0.6).
+    pub fn reach(&self, si: usize) -> f64 {
+        if self.uarm[si] == 1.0 && self.farm[si] == 1.0 { 1.0 } else { (0.47 * self.uarm[si] + 0.6 * self.farm[si]) / 1.07 }
+    }
+    /// The sizes of a robot built of this kit.
+    pub fn of(b: &crate::body::Body, t: &crate::body::Tune) -> MobSizes {
+        let l = |s: &str| b.slot_len(s);
+        let st = |s: &str| b.slot(s).map_or(1.0, |i| b.strength(i, t));
+        let plain = t.robot_strength * t.class_strength;
+        MobSizes {
+            torso: l("torso"),
+            hips: l("pelvis"),
+            uarm: [l("uarmL"), l("uarmR")],
+            farm: [l("farmL"), l("farmR")],
+            thigh: [l("thighL"), l("thighR")],
+            shin: [l("shinL"), l("shinR")],
+            arm: (st("uarmL") + st("farmL") + st("uarmR") + st("farmR")) / (4.0 * plain),
+        }
+    }
+    /// The shorter leg against the plain one's (thigh 0.47, shin 0.5).
+    pub fn leg(&self) -> f64 {
+        let l = |i: usize| if self.thigh[i] == 1.0 && self.shin[i] == 1.0 { 1.0 } else { (0.47 * self.thigh[i] + 0.5 * self.shin[i]) / 0.97 };
+        l(0).min(l(1))
+    }
 }
 
 /// What is left of a robot for a while: its loose parts, and, for a whole body, its parts by name so it can go limp.
@@ -330,6 +376,26 @@ impl Sim {
         self.mobs.made += 1;
         let made = self.mobs.made;
         let g = robot_grids(made as f64);
+        // what it is built of (only with mixed robots: the plain robot rolls no dice for it)
+        let (kit, rank) = if self.cfg.mixed_robots {
+            let t = self.body.tune.clone();
+            let total: f64 = t.robot_ranks.iter().map(|r| r.1).sum();
+            let mut pick = self.random() * total;
+            let mut rank = t.robot_ranks[0].0;
+            for &(r, w) in &t.robot_ranks {
+                if pick < w {
+                    rank = r;
+                    break;
+                }
+                pick -= w;
+            }
+            let rank = self.cfg.only_rank.unwrap_or(rank);
+            let mut roll = || self.random();
+            (Some(crate::body::Body::robot(&t, rank, &mut roll)), rank)
+        } else {
+            (None, "plain")
+        };
+        let frame = kit.as_ref().map_or(1.0, |b| b.slot_len("torso"));
         let min = CoefficientCombineRule::Min;
         let yaw = yaw_of(fpos - at) + (self.random() - 0.5) * if asleep { 3.0 } else { 0.6 };
         let t = self.random() * 3.0;
@@ -346,7 +412,8 @@ impl Sim {
                 .lock_rotations(),
         );
         let col = self.world.insert_collider(
-            ColliderBuilder::capsule_y(0.6, 0.28)
+            ColliderBuilder::capsule_y((0.6 * frame) as f32, (0.28 * frame) as f32)
+                .translation(Vector::new(0.0, (0.88 * (frame - 1.0)) as f32, 0.0))
                 .mass(ROBOT_KG as f32)
                 .friction(0.0)
                 .friction_combine_rule(min)
@@ -374,7 +441,17 @@ impl Sim {
         self.by_col.insert(col, stand_in);
         let mut named = Named::default();
         for (k, grid) in g.parts() {
-            let p = self.parts.make(grid.clone(), Owner::Z, k);
+            // a cutter's right forearm is its laser
+            let mut grid = if rank == "cutter" && k == "farmR" { crate::kit::cutter_arm() } else { grid.clone() };
+            // each part at its own size and build
+            if let Some(b) = &kit
+                && let Some(i) = b.slot(k)
+                && let crate::body::Fill::Part(pc) = &b.nodes[i].fill
+            {
+                grid.k = crate::body::scale_of(pc.class);
+                grid.form = crate::kit::form(&pc.build, b.nodes[i].kind, "upright");
+            }
+            let p = self.parts.make(grid, Owner::Z, k);
             self.parts[p].z = Some(zid);
             let d = self.density(&self.parts[p]);
             self.parts[p].dens = Some(d);
@@ -418,7 +495,16 @@ impl Sim {
             root,
             col,
             stand_in,
-            gait: Gait::new(LEGS, at, yaw),
+            gait: {
+                let mut g = Gait::new(LEGS, at, yaw);
+                if let Some(b) = &kit {
+                    g.k = MobSizes::of(b, &self.body.tune).leg();
+                }
+                g
+            },
+            laser: (rank == "cutter").then(|| crate::cutter::Laser::new(seed)),
+            kit,
+            rank,
             guard: None,
             keys: None,
             foe: None,
@@ -564,6 +650,12 @@ impl Sim {
             z.grab -= DT;
             z.rest -= DT;
             z.jerk *= (-DT / 0.12).exp();
+            if let Some(l) = &mut z.laser {
+                l.cool -= DT;
+                if z.rag || !matches!(z.mode, "aim" | "fire") {
+                    l.idle(); // knocked down, grabbed, seized: whatever it was aiming is lost
+                }
+            }
             if z.rag {
                 return self.step_rag_mob(zid);
             }
@@ -585,6 +677,9 @@ impl Sim {
         let mut lit = 1.0;
         let near = fup && dist < 1.55 && face.abs() < 0.5;
         let mode = self.mobs.get(zid).mode;
+        // a cutter with its laser still on keeps its distance and shoots (cutter.rs); one without walks like the rest
+        let cutter = self.can_cut(zid);
+        let mut go = None;
         match mode {
             "doze" => {
                 lit = 0.08 + if self.random() < 0.012 { 0.5 } else { 0.0 };
@@ -710,6 +805,10 @@ impl Sim {
                     self.mob_set(zid, "walk");
                 }
             }
+            _ if cutter => {
+                let (g, tn, v) = self.think_cutter(zid, to, dist, face, near);
+                (goal, turn, go) = (g, tn, Some(v));
+            }
             _ => {
                 // walk: toward the fighter, never in a hurry, sometimes losing the thread
                 if !(!self.crew[w].f.up && dist < 1.3) {
@@ -779,8 +878,11 @@ impl Sim {
         z.yaw += clamp(wrap(goal - z.yaw), -turn * DT, turn * DT);
         if z.rise < 1.0 {
             speed = 0.0;
+            go = go.map(|_| V3::ZERO);
         }
-        let want = if z.mode == "hold" {
+        let want = if let Some(v) = go {
+            v // a cutter goes any way it likes: in, back, round you
+        } else if z.mode == "hold" {
             to.normalize().scale(speed)
         } else {
             yaw_dir(z.yaw).scale(speed)
@@ -842,7 +944,7 @@ impl Sim {
             return;
         }
         let k = self.fighter_give(from);
-        let dv = away.scale(1.1);
+        let dv = away.scale(1.1 * self.mob_sizes(zid).arm); // a robot's bigger, stronger arms hit harder
         self.world.bodies[root].apply_impulse(dv.scale(k * kg).r(), true);
         self.shocked(dv, 1.45 * k);
         let z = self.zm(zid);
@@ -1227,7 +1329,8 @@ impl Sim {
             sink: None,
             pp: None,
         });
-        self.loot_from_robot(&taken, &ids); // whole, it can be taken and grafted
+        let kit = self.mobs.get(zid).kit.clone();
+        self.loot_from_robot(&taken, &ids, kit.as_ref()); // whole, it can be taken and grafted, as it was on the robot
         self.log
             .severed
             .push(format!("robot {}", k.strip_suffix(['L', 'R']).unwrap_or(k)));
@@ -2044,6 +2147,7 @@ impl Sim {
         if self.mobs.get(zid).crawl {
             return self.pose_crawl(zid, fwd, left, tt);
         }
+        let sz = self.mob_sizes(zid);
         let z = self.zm(zid);
         let pos = z.pos;
         z.gait.step(DT, pos, vel, yaw, 0.24, 0.0);
@@ -2058,7 +2162,8 @@ impl Sim {
         let l = z.ls.unwrap();
         let mut hip = pos;
         let gt = &z.gait;
-        hip.y = 0.98
+        // the hips as high as its shorter leg holds them (a lopsided robot limps on it)
+        hip.y = 0.98 * sz.leg()
             - 0.05 * doze
             - if gt.going {
                 gt.mid() * 0.06 + (gt.side() * z.limp).max(0.0) * 0.05
@@ -2071,9 +2176,9 @@ impl Sim {
         let pq = frame(UP.add_scaled(l, 0.3).normalize(), yaw_dir(yaw - tw * 0.3));
         let tq = frame(tilt, yaw_dir(yaw + tw));
         self.place_mob_part(zid, "pelvis", hip, pq);
-        let waist = hip.add_scaled(tilt, 0.16);
+        let waist = hip.add_scaled(tilt, 0.16 * sz.hips);
         self.place_mob_part(zid, "torso", waist, tq);
-        let neck = waist.add_scaled(tilt, 0.71);
+        let neck = waist.add_scaled(tilt, 0.71 * sz.torso);
         let awake = mode != "doze" && mode != "stall";
         let look = fpos.set_y(1.4 + fair) - neck;
         let ly = if awake {
@@ -2102,22 +2207,29 @@ impl Sim {
                 .multiply(turn_z(roll + (tt * 1.1).sin() * 0.12 + jerk * 0.3)),
         );
         let zpos = pos;
+        // where a cutter's laser points while it aims and fires
+        let aim = self.mobs.get(zid).laser.filter(|_| matches!(mode, "aim" | "fire")).map(|l| l.aim);
         for s in [1.0f64, -1.0] {
             let (n, side) = if s > 0.0 { ("L", 0) } else { ("R", 1) };
-            let sh = waist + V3::new(s * 0.47, 0.56, 0.0).apply_quaternion(tq);
+            let sh = waist + V3::new(s * 0.47, 0.56, 0.0).scale(sz.torso).apply_quaternion(tq);
+            let ar = sz.reach(side);
             let sway = (tt * 2.0 + s).sin() * 0.07;
             let hand = if doze != 0.0 || mode == "stall" {
-                sh + V3::new(s * 0.12 + sway, -0.95, 0.16).apply_quaternion(tq) // hanging
+                sh + V3::new(s * 0.12 + sway, -0.95, 0.16).scale(ar).apply_quaternion(tq) // hanging
+            } else if side == 1
+                && let Some(a) = aim
+            {
+                sh.add_scaled(a, 1.07 * ar * 0.96) // a cutter's laser arm held out straight along its aim
             } else if hold {
                 fpos.set_y(1.25 + fair)
                     .add_scaled(yaw_dir(yaw_of(fpos - zpos) + PI / 2.0), s * 0.22) // hands on the fighter
             } else {
                 let out = sh
-                    .add_scaled(fwd, 0.8)
-                    .add_scaled(left, -s * 0.06 + sway * 0.5)
-                    .set_y(sh.y - 0.12 + (tt * 2.6 + s).sin() * 0.04);
-                let up = sh.add_scaled(fwd, 0.45).add_scaled(left, s * 0.3).set_y(sh.y + 0.5);
-                let down = sh.add_scaled(fwd, 0.85).add_scaled(left, -s * 0.2).set_y(sh.y - 0.55);
+                    .add_scaled(fwd, 0.8 * ar)
+                    .add_scaled(left, (-s * 0.06 + sway * 0.5) * ar)
+                    .set_y(sh.y - 0.12 * ar + (tt * 2.6 + s).sin() * 0.04 * ar);
+                let up = sh.add_scaled(fwd, 0.45 * ar).add_scaled(left, s * 0.3 * ar).set_y(sh.y + 0.5 * ar);
+                let down = sh.add_scaled(fwd, 0.85 * ar).add_scaled(left, -s * 0.2 * ar).set_y(sh.y - 0.55 * ar);
                 if swipe != 0.0 {
                     up.lerp(down, swipe)
                 } else {
@@ -2128,8 +2240,8 @@ impl Sim {
             let (mid, _end) = knee(
                 sh,
                 hand,
-                0.47,
-                0.6,
+                0.47 * sz.uarm[side],
+                0.6 * sz.farm[side],
                 V3::new(s * 0.9, -0.7, -0.5).apply_quaternion(tq),
                 Some(&mut mem.n),
             );
@@ -2138,11 +2250,14 @@ impl Sim {
             let (mu, mf) = (mem.u.unwrap(), mem.f.unwrap());
             self.place_mob_part(zid, &format!("uarm{n}"), sh, mu);
             self.place_mob_part(zid, &format!("farm{n}"), mid, mf);
+            if side == 1 {
+                self.aim_lens(zid, mid, mf);
+            }
             let gt = &self.mobs.get(zid).gait;
             let f = gt.feet[side];
-            let hj = hip + V3::new(s * 0.15, -0.06, 0.0).apply_quaternion(pq);
+            let hj = hip + V3::new(s * 0.15, -0.06, 0.0).scale(sz.hips).apply_quaternion(pq);
             let ank = gt.ankle(&f);
-            let (lmid, lend) = knee(hj, ank, 0.47, 0.5, fwd.add_scaled(left, s * 0.25), None);
+            let (lmid, lend) = knee(hj, ank, 0.47 * sz.thigh[side], 0.5 * sz.shin[side], fwd.add_scaled(left, s * 0.25), None);
             self.place_mob_part(zid, &format!("thigh{n}"), hj, frame((hj - lmid).normalize(), fwd));
             self.place_mob_part(zid, &format!("shin{n}"), lmid, frame((lmid - lend).normalize(), fwd));
             self.place_mob_part(zid, &format!("foot{n}"), lend, yaw_q(f.yaw).multiply(turn_x(f.pitch)));
@@ -2152,19 +2267,24 @@ impl Sim {
             z.rise += DT / 0.7;
         }
     }
+    /// A robot's sizes from its kit (MobSizes::ONE for the plain robot).
+    pub fn mob_sizes(&self, zid: MobId) -> MobSizes {
+        self.mobs.get(zid).kit.as_ref().map_or(MobSizes::ONE, |b| MobSizes::of(b, &self.body.tune))
+    }
     /// Face down, head up, dragging itself on its hands.
     fn pose_crawl(&mut self, zid: MobId, fwd: V3, left: V3, tt: f64) {
         let fpos = self.f().pos;
         let (pos, roll) = (self.mobs.get(zid).pos, self.mobs.get(zid).roll);
         let ax = fwd.set_y(0.28).normalize();
         let down = V3::new(0.0, -1.0, 0.0);
-        let hip = pos.set_y(0.24);
+        let sz = self.mob_sizes(zid);
+        let hip = pos.set_y(0.24 * sz.torso);
         let pq = frame(fwd.set_y(0.12).normalize(), down);
         let tq = frame(ax, down);
         self.place_mob_part(zid, "pelvis", hip, pq);
-        let waist = hip.add_scaled(ax, 0.16);
+        let waist = hip.add_scaled(ax, 0.16 * sz.hips);
         self.place_mob_part(zid, "torso", waist, tq);
-        let neck = waist.add_scaled(ax, 0.71);
+        let neck = waist.add_scaled(ax, 0.71 * sz.torso);
         let look = fpos.set_y(1.0) - neck;
         self.place_mob_part(
             zid,
@@ -2174,25 +2294,25 @@ impl Sim {
         );
         for s in [1.0f64, -1.0] {
             let (n, side) = if s > 0.0 { ("L", 0) } else { ("R", 1) };
-            let sh = waist + V3::new(s * 0.47, 0.56, 0.0).apply_quaternion(tq);
+            let sh = waist + V3::new(s * 0.47, 0.56, 0.0).scale(sz.torso).apply_quaternion(tq);
             let ph = tt * 1.7 + if s > 0.0 { 0.0 } else { PI };
             let hand = sh
                 .add_scaled(fwd, 0.3 + 0.3 * ph.sin())
                 .add_scaled(left, s * 0.22)
                 .set_y(0.05 + ph.cos().max(0.0) * 0.12);
             let mem = &mut self.zm(zid).limbs[side];
-            let (mid, end) = knee(sh, hand, 0.47, 0.6, UP.add_scaled(left, s * 0.6), Some(&mut mem.n));
+            let (mid, end) = knee(sh, hand, 0.47 * sz.uarm[side], 0.6 * sz.farm[side], UP.add_scaled(left, s * 0.6), Some(&mut mem.n));
             mem.u = Some(follow(mem.u, (sh - mid).normalize(), fwd));
             mem.f = Some(follow(mem.f, (mid - end).normalize(), fwd));
             let (mu, mf) = (mem.u.unwrap(), mem.f.unwrap());
             self.place_mob_part(zid, &format!("uarm{n}"), sh, mu);
             self.place_mob_part(zid, &format!("farm{n}"), mid, mf);
-            let hj = hip + V3::new(s * 0.15, -0.06, 0.0).apply_quaternion(pq);
+            let hj = hip + V3::new(s * 0.15, -0.06, 0.0).scale(sz.hips).apply_quaternion(pq);
             let foot = hip
                 .add_scaled(fwd, -0.95)
                 .add_scaled(left, s * (0.22 + (tt + s).sin() * 0.04))
                 .set_y(0.08);
-            let (lmid, lend) = knee(hj, foot, 0.47, 0.5, UP.negate(), None);
+            let (lmid, lend) = knee(hj, foot, 0.47 * sz.thigh[side], 0.5 * sz.shin[side], UP.negate(), None);
             self.place_mob_part(zid, &format!("thigh{n}"), hj, frame((hj - lmid).normalize(), down));
             self.place_mob_part(zid, &format!("shin{n}"), lmid, frame((lmid - lend).normalize(), down));
             self.place_mob_part(zid, &format!("foot{n}"), lend, frame(fwd.negate(), down));

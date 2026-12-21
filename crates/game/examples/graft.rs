@@ -7,7 +7,8 @@
 //! more reach and power on that side, slower turning, a lopsided walk, more power drawn, and it comes off more easily.
 //! Every number is in `sim::body::Tune`.
 //!
-//!   cargo run -p game --example graft -- [--bot upright|tracked|spider|flyer] [--giant] [--rack] [--yard] [--shots <dir>]
+//!   cargo run -p game --example graft -- [--bot upright|tracked|spider|flyer] [--giant] [--rack] [--yard] [--cutters]
+//!     [--shots <dir>]
 //!
 //! Four types of bot: upright, tracked, spider and flyer (sim::body::TYPES), each with its own gear in its own colours:
 //! a part couples only on the type it was made for. Heads, power plants and batteries fit any type. The flyer is built
@@ -19,7 +20,8 @@
 //! medium bot and a whole large one in rows, every type's every part, and the internals),
 //! T start again small as the next type of bot, R start again small; the game's own keys otherwise. `--bot` picks
 //! the type to start as; `--giant` lets the giant fight too; `--rack` drops the test rack at the start; `--yard`
-//! starts in the parts yard, without robots; `--shots <dir>`
+//! starts in the parts yard, without robots; `--cutters` makes every robot a cutter (quick, with a cutting laser for a
+//! right forearm: sim::cutter); `--shots <dir>`
 //! plays itself through a graft, saves pictures and quits.
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -42,6 +44,7 @@ struct Args {
     giant: bool,
     rack: bool,
     yard: bool,
+    cutters: bool,
     bot: &'static str,
     shots: Option<PathBuf>,
 }
@@ -51,6 +54,7 @@ fn parse() -> Args {
         giant: false,
         rack: false,
         yard: false,
+        cutters: false,
         bot: "upright",
         shots: None,
     };
@@ -61,6 +65,7 @@ fn parse() -> Args {
             "--giant" => a.giant = true,
             "--rack" => a.rack = true,
             "--yard" => a.yard = true,
+            "--cutters" => a.cutters = true,
             "--bot" => {
                 let want = args.get(i + 1).map(String::as_str).unwrap_or("");
                 match sim::body::TYPES.iter().find(|(n, _)| *n == want) {
@@ -90,6 +95,9 @@ fn main() -> AppExit {
         arm: Some("sword".into()),
         mobs: if args.yard { 0 } else { 6 },
         foe: if args.giant { "any" } else { "none" }.into(),
+        // the robots built of their own parts: scrap ones patched together, soldiers and heavies in proper sets
+        mixed_robots: true,
+        only_rank: args.cutters.then_some("cutter"),
         ..Cfg::default()
     };
     let mut app = App::new();
@@ -301,12 +309,12 @@ struct Bead {
     long: Vec3,
 }
 
-/// How the nano-matter is drawn: pulled in toward the limb's axis (a slim core, not the whole part's bulk), strands
-/// per cube, their width and length (in cubes), and how much they wobble.
+/// How the nano-matter is drawn: pulled right in to the limb's axis, a thin strand far slimmer than any real part
+/// (SLIM of the part's width), strands per cube, their width and length (in cubes), and how much they wobble.
 mod liquid {
-    pub const SLIM: f32 = 0.5;
-    pub const PER_CUBE: u32 = 3;
-    pub const WIDTH: f32 = 0.3;
+    pub const SLIM: f32 = 0.16;
+    pub const PER_CUBE: u32 = 2;
+    pub const WIDTH: f32 = 0.24;
     pub const LENGTH: f32 = 1.1;
     pub const WOBBLE: f32 = 0.05;
     /// share of strands that glint deep blue

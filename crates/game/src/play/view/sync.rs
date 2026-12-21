@@ -122,6 +122,17 @@ pub struct SeenMob {
     /// how lit its eye is, 0 to 1
     pub eye: f32,
     pub frame: Frame,
+    /// a cutter's laser while it aims or fires (sim::cutter; not sent in a shared game)
+    pub laser: Option<SeenLaser>,
+}
+
+/// A cutter's laser line: from its lens to where it ends; while aiming a faint line (`show` 0 to 1), firing the beam.
+#[derive(Clone, Copy, Debug)]
+pub struct SeenLaser {
+    pub a: Vec3,
+    pub b: Vec3,
+    pub show: f32,
+    pub firing: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -364,6 +375,10 @@ pub fn from_sim(g: &Game, alpha: f32, real: f32, seen: &mut Seen, mem: &mut Memo
             alive: z.alive,
             eye: z.eye as f32,
             frame: frame_of(&z.parts),
+            laser: z
+                .laser
+                .filter(|l| z.alive && !z.rag && (l.firing || l.show > 0.0))
+                .map(|l| SeenLaser { a: v3(l.a), b: v3(l.b), show: l.show as f32, firing: l.firing }),
         });
     }
 
@@ -539,6 +554,7 @@ pub fn from_mirror(m: &Mirror, events: &[Event], real: f32, seen: &mut Seen, mem
             alive: z.alive,
             eye: z.eye as f32,
             frame: frame_named(&z.parts),
+            laser: None,
         });
     }
 

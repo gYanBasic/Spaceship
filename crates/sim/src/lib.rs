@@ -24,6 +24,7 @@ pub mod sim;
 pub mod arms;
 pub mod body;
 pub mod climb;
+pub mod cutter;
 pub mod conduits;
 pub mod fighter;
 pub mod graft;

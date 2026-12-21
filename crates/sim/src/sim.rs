@@ -106,6 +106,11 @@ pub struct Cfg {
     pub arm: Option<String>,
     /// the dice: every Math.random of the JS draws from this seed (Rust only; same.mjs used 12345)
     pub seed: u32,
+    /// enemy robots built from parts of their own (crate::body::Body::robot): scrap ones patched together from
+    /// mismatched parts, soldiers and heavies in full proper sets (Rust only; off, every robot is the plain one)
+    pub mixed_robots: bool,
+    /// with mixed robots, every robot of this one rank (to try one kind out: the graft example's --cutters)
+    pub only_rank: Option<&'static str>,
 }
 
 impl Default for Cfg {
@@ -130,6 +135,8 @@ impl Default for Cfg {
             map: "arena".into(),
             arm: None,
             seed: 12345,
+            mixed_robots: false,
+            only_rank: None,
         }
     }
 }
